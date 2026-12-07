@@ -1,0 +1,100 @@
+# Jira 分诊 Slack 机器人：架构与开发计划
+
+> 状态：草案，待确认后再动手写代码
+> 已定的前提：跑在我的 Mac 上 · Jira Webhook 实时触发 · 只给我自己用 · 模型走公司 AWS Bedrock
+
+## 1. 要做成什么样
+
+1. Jira 上分配给我的任务一有更新，Webhook 就推到我 Mac 上的机器人。
+2. 机器人只读分析代码，写出原因、修复方案、影响范围和建议，发到我的 Slack 私信。
+3. 私信里有三个按钮：**修复 / 暂缓 / 关闭**。
+4. 点"修复"后，机器人在本地仓库建分支、改代码、跑 typecheck 和 ESLint，然后把 diff 摘要和检查结果回贴到同一个消息线程里。它**不会 push，不会改 Jira 状态，也不会发 Jira 评论**。
+5. 每天 10:00 发一份汇总，列出所有还没处理的任务。
+
+## 2. 架构
+
+```
+Jira Cloud ──(Automation: Send web request)──▶ ngrok 固定域名 ──▶ Mac:3000 /jira/webhook
+                                                                    │
+                                     ┌──────────────────────────────┘
+                                     ▼
+                     ┌──────────── triage-bot (Node 20 + TypeScript) ────────────┐
+                     │  webhook 接收 → 校验密钥 → 去重 → 任务队列（串行执行）      │
+                     │  Jira REST：取任务详情和评论                                │
+                     │  Claude Agent SDK（Bedrock）                               │
+                     │    ├─ 分析 Agent：只读（Read/Grep/Glob/git log）            │
+                     │    └─ 修复 Agent：可编辑 + 受限 Bash（禁 push/reset 等）     │
+                     │  状态：SQLite（任务、报告、决定、Slack 消息 ts）             │
+                     │  node-cron：10:00 汇总；启动时补抓漏掉的更新                │
+                     └───────────────┬────────────────────────────────────────────┘
+                                     │ Slack Socket Mode（不需要公网地址）
+                                     ▼
+                         Slack 私信：报告 + [修复][暂缓][关闭] 按钮
+```
+
+### 关键选型
+
+| 部分 | 选择 | 理由 |
+|---|---|---|
+| 语言 | TypeScript / Node 20 | 你本身做前端，好维护 |
+| Slack | `@slack/bolt` + Socket Mode | Slack 这一侧不需要公网 URL；按钮回调走 WebSocket |
+| Jira 触发 | Jira Automation 规则"Send web request" | 项目管理员就能配，不需要 Jira 系统管理员；可以用 JQL 过滤 assignee |
+| 公网入口 | ngrok 免费固定域名（备选 Cloudflare Tunnel） | Mac 没有公网 IP，只把 `/jira/webhook` 这一个路径暴露出去 |
+| Agent | `@anthropic-ai/claude-agent-sdk` | 读写文件、grep、执行命令、hooks 都现成；`cwd` 设成工作区后会自动读 `CLAUDE.md` |
+| 模型 | Bedrock（`CLAUDE_CODE_USE_BEDROCK=1` + AWS profile） | 走公司账号；分析和修复用的模型可以分开配置 |
+| 存储 | SQLite（`better-sqlite3`） | 单用户、零运维；替代现在的 `state.json` |
+| 常驻 | launchd plist（参照 `.claude/scripts/com.careertakes.devlog.plist`） | 开机自动启动，崩溃后自动拉起 |
+
+## 3. 流程细节
+
+**Webhook → 分析**
+1. 校验请求头里的 `X-Triage-Secret`，不对就返回 401。
+2. 用 `issueKey + updated` 去重。只改了 sprint 或标签这类小字段时，只更新记录，不重新分析。
+3. 把任务放进队列，同一时间只跑一个 Agent，避免多个任务同时改同一个仓库。
+4. 分析 Agent 的权限：只允许 `Read/Grep/Glob`，以及白名单里的 Bash 命令（`git status/log/diff/blame`）。提示词沿用现有的 `/ticket` 流程，即收集信息、分析，然后停下等待。
+5. 输出分两份：Slack 里发 Block Kit 摘要（标题、建议、工作量、风险，再加三个按钮）；完整报告写入 `jira-triage/reports/`，消息里附上路径。
+
+**点"修复"**
+1. 只响应我自己的 Slack user ID，别人点了也不执行。
+2. 先检查工作区：如果目标仓库有未提交的改动，就在消息线程里提示我，然后停下，不会动任何文件。
+3. 在线程里问基于哪个分支开新分支，给两个按钮："默认分支"和"当前分支（例如 `release/new-years-sale`）"。
+4. 修复 Agent 新建 `fix|feat/<KEY>-<简述>` 分支，做最小正确的改动，然后跑 typecheck 和 ESLint，并区分原来就有的错误和这次新增的错误。
+5. 通过 SDK 的 hook 硬性拦截以下命令：`git push`、`reset`、`rebase`、`merge`、`checkout` 到其他已有分支、`rm -rf`，以及任何部署命令。
+6. 回贴 diff 统计、关键改动片段和检查结果，并标出提交信息格式 `<type>: <描述> [KEY]`。要不要 commit，再加一个按钮让我确认。
+
+**暂缓 / 关闭**：只记在本地。之后任务有新的有效更新时，重新分析并再次提醒我。
+
+**Mac 睡眠或关机**：Webhook 推送会丢。机器人每次启动时，用 JQL `updated >= 上次在线时间` 补抓一遍。
+
+## 4. 里程碑
+
+| # | 内容 | 验收标准 |
+|---|---|---|
+| M0 | 准备工作（需要你来做，见第 5 节） | 所有凭证拿到，填进 `.env` |
+| M1 | 项目骨架 + Slack 私信 + 按钮往返 | 我点按钮后，机器人在线程里回复 |
+| M2 | Webhook 接收 + 校验 + Jira REST + 去重 + 启动补抓 | 在 Jira 改一个任务，几秒内本地日志能看到 |
+| M3 | 分析 Agent（只读）+ Slack 报告 | 拿一个真实任务跑出报告，并且引用了具体的文件和行号 |
+| M4 | 修复流程 + 危险命令拦截 + 回贴 diff | 在测试分支上改通一个小 bug；`git push` 确认被拦截 |
+| M5 | 10:00 汇总 + launchd 常驻 + 停用旧的定时任务 `jira-triage-daily` | 重启 Mac 后机器人自动在线 |
+| M6 | 加固：日志、重试、单次 token 预算上限、报错时私信通知我 | 故意让 Bedrock 报错，能收到提醒 |
+
+## 5. 需要你准备的东西
+
+1. **Slack App**：在 api.slack.com 创建应用，开启 Socket Mode，加上 scopes `chat:write`、`im:write`。公司的 workspace 可能需要管理员批准安装。拿到 `xoxb-`（Bot Token）和 `xapp-`（App Token）两个 token。
+2. **Jira API Token**：在 id.atlassian.com 上生成，配合你的邮箱，用来读取任务。
+3. **Jira Automation 规则**：触发条件选"Issue updated / created"，加上条件 `assignee = 我`，动作选"Send web request"指向 ngrok 地址，请求头带上密钥。需要项目管理员权限，没有的话找管理员帮忙配。
+4. **AWS Bedrock**：一个能调用 Claude 模型的 AWS profile，还要确认 region 和具体的模型 ID。
+5. **ngrok 账号**：免费账号就能领一个固定域名。
+
+## 6. 风险
+
+- **公司政策**：要确认公司允许把代码片段发给 Bedrock，以及允许在 Slack 里接入自建的机器人。
+- **成本**：每次分析都会消耗 Bedrock 的 token。会设置单次预算上限，并且在汇总里显示消耗。
+- **可用性**：Mac 关机时 Webhook 会丢，靠启动时补抓兜底。如果以后需要 24 小时在线，再迁到服务器上，代码不用改，只需要换运行环境。
+- **安全**：所有 token 都放在 `.env` 里，不进 git。公网只暴露 Webhook 这一个路径，并且要求带密钥。
+
+## 7. 待确认
+
+- ~~代码放哪~~ → 已定：独立仓库 `github.com/SunnyCheung-cp/jira-triage-bot`，本地在 `career/jira-triage-bot/`
+- 每次 Jira 更新都推送，还是只在新评论、描述或优先级变化时才推送？目前的计划是后者。
+- 分析用 Sonnet 级别的模型（便宜、快），修复用 Opus 级别的模型，这样行吗？

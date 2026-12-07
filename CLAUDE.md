@@ -1,0 +1,39 @@
+# jira-triage-bot
+
+Personal Slack bot: Jira update → Claude Agent analysis → Slack DM with Fix / Defer / Close buttons →
+on Fix, edit code in the local CareerTakes repos and report the diff. Single user (the owner), runs on
+the owner's Mac. Plan and milestones: `docs/PLAN.md` — keep its milestone table and README checklist
+current.
+
+## Stack
+
+Node 20+ · TypeScript (ESM, `NodeNext`, run with `tsx`, no build step) · `@slack/bolt` Socket Mode ·
+`zod` config · `pino` logs. Coming: `@anthropic-ai/claude-agent-sdk` on AWS Bedrock, `better-sqlite3`,
+`node-cron`.
+
+## Layout
+
+```
+src/
+├── index.ts          # entry: start Slack, wire handlers
+├── config.ts         # env parsing (zod); exits with a readable error
+├── logger.ts
+├── types.ts          # Decision, TriageSummary
+├── slack/app.ts      # Bolt app, owner DM, decision actions, onDecision() registry
+├── slack/blocks.ts   # Block Kit builders
+└── scripts/          # one-off scripts (demo card)
+```
+
+## Rules
+
+- `npm run typecheck` must pass before every commit.
+- Import Block Kit types from `@slack/types` (Bolt does not re-export `KnownBlock`).
+- Only `SLACK_OWNER_USER_ID` may trigger actions; non-owners get an ephemeral refusal.
+- Secrets live only in `.env` (git-ignored); add every new variable to `.env.example` and `config.ts`.
+- Safety contract for the fix agent (M4): never `git push`, `reset`, `rebase`, `merge`, switch to an
+  existing branch, delete files outside the target repo, deploy, or transition/comment on Jira. Stop
+  and ask in the Slack thread when the target repo has uncommitted changes. Follow the target
+  workspace's `CLAUDE.md` (`/Users/cpuser/Desktop/office/project/career/CLAUDE.md`).
+- User-facing Slack text is Chinese; code, comments for APIs and commits are English-or-Chinese as
+  already used in the file.
+- Commits: Conventional Commits, one-line subject, no `Co-Authored-By` / "Generated with" lines.
