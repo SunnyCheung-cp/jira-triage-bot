@@ -7,29 +7,9 @@ import { before, describe, it } from 'node:test';
 import { runAgent } from '../src/agent/loop.js';
 import { readOnlyTools, Workspace, type Tool } from '../src/agent/tools.js';
 import { BedrockClient } from '../src/llm/bedrock.js';
-import type { ContentBlock, ConverseRequest, ConverseResponse, LlmClient } from '../src/llm/types.js';
 import { createAnalyzer, SUBMIT_TOOL } from '../src/triage/analyze.js';
 import { ALICE, FakeJira } from './fakeJira.js';
-
-/** 按脚本依次返回预设回复的假模型，并记录收到的请求 */
-class ScriptedLlm implements LlmClient {
-  readonly requests: ConverseRequest[] = [];
-  constructor(private readonly script: ContentBlock[][]) {}
-  async converse(req: ConverseRequest): Promise<ConverseResponse> {
-    this.requests.push(structuredClone(req));
-    const content = this.script.shift();
-    if (!content) throw new Error('脚本用完了');
-    const hasTool = content.some((b) => 'toolUse' in b);
-    return {
-      message: { role: 'assistant', content },
-      stopReason: hasTool ? 'tool_use' : 'end_turn',
-      usage: { inputTokens: 1000, outputTokens: 100, cacheReadInputTokens: 500, cacheWriteInputTokens: 0 },
-    };
-  }
-}
-
-let n = 0;
-const use = (name: string, input: unknown): ContentBlock => ({ toolUse: { toolUseId: `t${++n}`, name, input } });
+import { ScriptedLlm, use } from './scriptedLlm.js';
 
 const SUBMISSION = {
   symptom: '倒计时在 iOS Safari 显示 NaN',
