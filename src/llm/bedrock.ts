@@ -28,7 +28,6 @@ interface RawResponse {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Bedrock Converse API，用 API Key（Bearer）鉴权，不需要 AWS SDK */
 export class BedrockClient implements LlmClient {
   private readonly fetchImpl: typeof fetch;
 

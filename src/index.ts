@@ -1,5 +1,6 @@
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
+import { EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { config, jiraEnabled, llmEnabled } from './config.js';
 import { JiraClient } from './jira/client.js';
 import type { IssueChangedEvent } from './jira/watcher.js';
@@ -23,12 +24,21 @@ import { createAnalyzer } from './triage/analyze.js';
 const dataDir = resolve(config.DATA_DIR);
 const store = new Store(join(dataDir, 'state.json'));
 
+// Node 全局 fetch 不读代理环境变量；Bedrock 请求按 https_proxy / http_proxy / no_proxy 走代理，没设时直连
+const proxyAgent = new EnvHttpProxyAgent();
+const proxiedFetch = ((input: string | URL, init?: RequestInit) =>
+  undiciFetch(input, { ...(init as UndiciRequestInit), dispatcher: proxyAgent })) as unknown as typeof fetch;
+
 let watcher: JiraWatcher | undefined;
 let webhookServer: Server | undefined;
 
 const analyze = llmEnabled
   ? createAnalyzer({
-      llm: new BedrockClient({ region: config.AWS_REGION!, apiKey: config.AWS_BEARER_TOKEN_BEDROCK! }),
+      llm: new BedrockClient({
+        region: config.AWS_REGION!,
+        apiKey: config.AWS_BEARER_TOKEN_BEDROCK!,
+        fetchImpl: proxiedFetch,
+      }),
       model: config.ANALYSIS_MODEL,
       workspaceDir: config.WORKSPACE_DIR,
       reportsDir: join(dataDir, 'reports'),
