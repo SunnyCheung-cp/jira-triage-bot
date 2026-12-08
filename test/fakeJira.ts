@@ -18,7 +18,12 @@ interface FakeIssue {
 export class FakeJira {
   readonly issues = new Map<string, FakeIssue>();
   now = new Date('2026-12-08T02:00:00Z');
+  /** 记录成 `METHOD /path` */
   requests: string[] = [];
+  /** 所有任务共用的工作流转换 */
+  transitions: { id: string; to: { name: string } }[] = [{ id: '21', to: { name: 'In Progress' } }];
+  /** 设置后所有写请求都返回这个状态码 */
+  failWrites?: number;
 
   advance(minutes: number): void {
     this.now = new Date(this.now.getTime() + minutes * 60_000);
@@ -85,13 +90,40 @@ export class FakeJira {
     return i.fields.assignee?.accountId === ME.accountId && i.fields.status?.statusCategory?.key !== 'done';
   }
 
-  readonly fetch: typeof fetch = async (input) => {
+  readonly fetch: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
-    this.requests.push(url.pathname);
+    const method = init?.method ?? 'GET';
+    this.requests.push(`${method} ${url.pathname}`);
     const json = (body: unknown, status = 200) =>
       new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
     if (url.pathname === '/rest/api/3/myself') return json(ME);
+
+    if (method !== 'GET' && this.failWrites) return json({ errorMessages: ['denied'] }, this.failWrites);
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+
+    const commentMatch = /^\/rest\/api\/3\/issue\/([^/]+)\/comment$/.exec(url.pathname);
+    if (commentMatch && method === 'POST') {
+      const f = this.issues.get(decodeURIComponent(commentMatch[1]!));
+      if (!f) return json({ errorMessages: ['not found'] }, 404);
+      const t = jt(this.now);
+      const c: JiraComment = { id: String(f.issue.fields.comment!.total + 100), author: ME, created: t, updated: t, body: body.body as JiraComment['body'] };
+      f.issue.fields.comment!.comments.push(c);
+      f.issue.fields.comment!.total++;
+      return json(c, 201);
+    }
+
+    const transitionsMatch = /^\/rest\/api\/3\/issue\/([^/]+)\/transitions$/.exec(url.pathname);
+    if (transitionsMatch) {
+      const f = this.issues.get(decodeURIComponent(transitionsMatch[1]!));
+      if (!f) return json({ errorMessages: ['not found'] }, 404);
+      if (method === 'GET') return json({ transitions: structuredClone(this.transitions) });
+      const id = (body.transition as { id?: string } | undefined)?.id;
+      const t = this.transitions.find((x) => x.id === id);
+      if (!t) return json({ errorMessages: ['bad transition'] }, 400);
+      f.issue.fields.status = { name: t.to.name, statusCategory: { key: 'indeterminate' } };
+      return new Response(null, { status: 204 });
+    }
 
     if (url.pathname === '/rest/api/3/search/jql') {
       const jql = url.searchParams.get('jql') ?? '';

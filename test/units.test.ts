@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { adfToText } from '../src/jira/adf.js';
+import { adfToText, textToAdf } from '../src/jira/adf.js';
 import { jiraTime, summarizeTrigger } from '../src/jira/changes.js';
 import { startWebhookServer } from '../src/jira/webhook.js';
 
@@ -25,6 +25,16 @@ describe('adfToText', () => {
   it('字符串和空值', () => {
     assert.equal(adfToText('plain'), 'plain');
     assert.equal(adfToText(null), '');
+  });
+});
+
+describe('textToAdf', () => {
+  it('标题、段落、列表', () => {
+    const doc = textToAdf('## Root cause\nThe date string\nis invalid.\n\n## QA suggestions\n- iOS Safari\n- Chrome');
+    assert.deepEqual(doc.content?.map((n) => n.type), ['heading', 'paragraph', 'heading', 'bulletList']);
+    assert.equal(doc.content?.[0]?.attrs?.level, 3);
+    assert.equal(doc.content?.[3]?.content?.length, 2);
+    assert.equal(adfToText(doc.content?.[1]), 'The date string\nis invalid.');
   });
 });
 

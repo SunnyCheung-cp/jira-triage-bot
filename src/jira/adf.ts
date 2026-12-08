@@ -47,3 +47,44 @@ export function preview(text: string, max = 120): string {
   const oneLine = text.replace(/\s+/g, ' ').trim();
   return oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine;
 }
+
+const inline = (lines: string[]): AdfNode[] =>
+  lines.flatMap((l, i) => [...(i > 0 ? [{ type: 'hardBreak' }] : []), ...(l ? [{ type: 'text', text: l }] : [])]);
+
+/** 轻量 Markdown → ADF：`## 标题`、`- ` 列表、空行分段，够发 Jira 评论用 */
+export function textToAdf(text: string): AdfNode {
+  const content: AdfNode[] = [];
+  let para: string[] = [];
+  let bullets: string[] = [];
+  const flush = () => {
+    if (para.length) content.push({ type: 'paragraph', content: inline(para) });
+    if (bullets.length) {
+      content.push({
+        type: 'bulletList',
+        content: bullets.map((b) => ({ type: 'listItem', content: [{ type: 'paragraph', content: inline([b]) }] })),
+      });
+    }
+    para = [];
+    bullets = [];
+  };
+
+  for (const raw of text.split('\n')) {
+    const line = raw.trimEnd();
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    const bullet = /^\s*[-•*]\s+(.*)$/.exec(line);
+    if (!line.trim()) {
+      flush();
+    } else if (heading) {
+      flush();
+      content.push({ type: 'heading', attrs: { level: 3 }, content: inline([heading[1]!]) });
+    } else if (bullet) {
+      if (para.length) flush();
+      bullets.push(bullet[1]!);
+    } else {
+      if (bullets.length) flush();
+      para.push(line);
+    }
+  }
+  flush();
+  return { type: 'doc', attrs: { version: 1 }, content };
+}
