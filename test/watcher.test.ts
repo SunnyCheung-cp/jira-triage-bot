@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, it } from 'node:test';
 import { JiraClient } from '../src/jira/client.js';
 import { JiraWatcher, type IssueChangedEvent } from '../src/jira/watcher.js';
-import { Store } from '../src/store.js';
+import { patchIssue, Store } from '../src/store.js';
 import { ALICE, FakeJira, ME } from './fakeJira.js';
 
 describe('JiraWatcher', () => {
@@ -16,6 +16,7 @@ describe('JiraWatcher', () => {
   let notices: string[];
   let failNext: boolean;
   let watcher: JiraWatcher;
+  let hook: ((e: IssueChangedEvent) => void) | undefined;
 
   beforeEach(() => {
     fake = new FakeJira();
@@ -24,6 +25,7 @@ describe('JiraWatcher', () => {
     events = [];
     notices = [];
     failNext = false;
+    hook = undefined;
     watcher = new JiraWatcher({
       jira: new JiraClient({ baseUrl: 'https://askmo.atlassian.net', email: 'x', apiToken: 'y', fetchImpl: fake.fetch }),
       store,
@@ -39,6 +41,7 @@ describe('JiraWatcher', () => {
           throw new Error('slack down');
         }
         events.push(e);
+        hook?.(e);
       },
     });
     fake.addIssue('B2C-1');
@@ -54,6 +57,18 @@ describe('JiraWatcher', () => {
     assert.equal(store.get().myAccountId, ME.accountId);
     // 状态写到了磁盘
     assert.ok(JSON.parse(readFileSync(stateFile, 'utf8')).issues['B2C-1']);
+  });
+
+  it('onChange 里给还没记录的任务存的字段不会被覆盖', async () => {
+    await watcher.pollOnce();
+    hook = (e) => patchIssue(store, e.issue, { decision: 'defer', slack: { channel: 'D', ts: '9' } });
+    assert.equal(store.get().issues['B2C-9'], undefined);
+    fake.addIssue('B2C-9');
+    assert.ok(watcher.forceIssue('B2C-9'));
+    await watcher.idle();
+    const rec = store.get().issues['B2C-9'];
+    assert.deepEqual(rec?.slack, { channel: 'D', ts: '9' });
+    assert.equal(rec?.summary, 'B2C-9 summary');
   });
 
   it('别人的新评论会提醒；再轮询一次不重复提醒', async () => {

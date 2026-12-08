@@ -17,6 +17,8 @@ export interface ReplyUi {
   post(text: string): Promise<MessageRef>;
   /** 把 ref 那条消息渲染成草稿（含按钮或"已发送"） */
   showDraft(ref: MessageRef, d: ReplyDraftRecord, issueKey: string): Promise<void>;
+  /** 旧草稿被新草稿替换：去掉按钮，标成已过期 */
+  retire(ref: MessageRef): Promise<void>;
   /** need_info 时让你选模版 */
   askKind(issueKey: string): Promise<void>;
   say(text: string): Promise<void>;
@@ -25,10 +27,11 @@ export interface ReplyUi {
 export interface ReplyFlow {
   start(issueKey: string, ui: ReplyUi): Promise<void>;
   generate(issueKey: string, kind: ReplyKind, ui: ReplyUi): Promise<void>;
-  switchKind(issueKey: string, ui: ReplyUi): Promise<void>;
-  saveEdit(issueKey: string, text: string, ui: ReplyUi): Promise<void>;
+  /** fromTs：被点的那条草稿消息；不是最新草稿时拒绝 */
+  switchKind(issueKey: string, ui: ReplyUi, fromTs?: string): Promise<void>;
+  saveEdit(issueKey: string, text: string, ui: ReplyUi, fromTs?: string): Promise<void>;
   /** 返回要在线程里说的话 */
-  send(issueKey: string, ui: ReplyUi): Promise<string>;
+  send(issueKey: string, ui: ReplyUi, fromTs?: string): Promise<string>;
   /** 编辑对话框的初始内容；没有草稿时 undefined */
   draftText(issueKey: string): string | undefined;
 }
@@ -49,6 +52,17 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
     if (!d) throw new Error(`没有 ${key} 的回复草稿，请重新点「回复」`);
     return d;
   };
+  /** 按钮来自旧草稿消息：把那条标成过期并拒绝，避免发出和你看到的不一样的内容 */
+  const currentDraft = async (key: string, ui: ReplyUi, fromTs?: string) => {
+    const d = draftOf(key);
+    if (fromTs && fromTs !== d.ts) {
+      await ui.retire({ channel: d.channel, ts: fromTs });
+      throw new Error('这条草稿已过期，请用最新那条');
+    }
+    return d;
+  };
+  /** 正在发评论的任务，防止同时点两次发出两条 */
+  const sending = new Set<string>();
 
   const flow: ReplyFlow = {
     draftText: (key) => record(key)?.replyDraft?.text,
@@ -81,21 +95,23 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
       const report = triage.reportFile ? await readReport(triage.reportFile).catch(() => '') : '';
       const text = await opts.drafter({ summary: triage, report, kind });
       const draft: ReplyDraftRecord = { kind, text, ...ref };
+      const prev = record(key)?.replyDraft;
       store.update((s) => {
         const rec = s.issues[key];
         if (rec) rec.replyDraft = draft;
       });
       await ui.showDraft(ref, draft, key);
+      if (prev && !prev.sentAt) await ui.retire({ channel: prev.channel, ts: prev.ts });
     },
 
-    async switchKind(key, ui) {
-      const d = draftOf(key);
+    async switchKind(key, ui, fromTs) {
+      const d = await currentDraft(key, ui, fromTs);
       await flow.generate(key, d.kind === 'fix' ? 'no_fix' : 'fix', ui);
     },
 
-    async saveEdit(key, text, ui) {
+    async saveEdit(key, text, ui, fromTs) {
       if (!text.trim()) throw new Error('草稿不能为空');
-      const d = draftOf(key);
+      const d = await currentDraft(key, ui, fromTs);
       if (d.sentAt) throw new Error('已经发送过了，不能再改');
       store.update((s) => {
         const rec = s.issues[key];
@@ -104,12 +120,19 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
       await ui.showDraft({ channel: d.channel, ts: d.ts }, draftOf(key), key);
     },
 
-    async send(key, ui) {
-      const d = draftOf(key);
+    async send(key, ui, fromTs) {
+      const d = await currentDraft(key, ui, fromTs);
       if (d.sentAt) return '已经发送过了';
+      if (sending.has(key)) return '正在发送，请稍等';
       if (!opts.jira) throw new Error('Jira 未启用');
 
-      const { id } = await opts.jira.addComment(key, textToAdf(d.text));
+      sending.add(key);
+      let id: string;
+      try {
+        ({ id } = await opts.jira.addComment(key, textToAdf(d.text)));
+      } finally {
+        sending.delete(key);
+      }
       const commentUrl = opts.jira.commentUrl(key, id);
       // 评论已发出：先记下来，后面改状态失败也不会重复发评论
       store.update((s) => {

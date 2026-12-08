@@ -133,8 +133,12 @@ describe('Slack blocks', () => {
   });
 
   it('编辑对话框带上草稿', () => {
-    const view = replyEditView('B2C-1', 'abc');
-    assert.equal(view.private_metadata, 'B2C-1');
+    const view = replyEditView('B2C-1', '1.2', 'abc');
+    assert.deepEqual(JSON.parse(view.private_metadata!), { issueKey: 'B2C-1', ts: '1.2' });
     assert.match(JSON.stringify(view.blocks), /"initial_value":"abc"/);
+  });
+
+  it('草稿太长时不打开编辑框，避免保存时被截断', () => {
+    assert.throws(() => replyEditView('B2C-1', '1.2', 'x'.repeat(3001)), /太长/);
   });
 });

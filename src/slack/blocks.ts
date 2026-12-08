@@ -208,11 +208,21 @@ export function kindChooserBlocks(issueKey: string): KnownBlock[] {
   ];
 }
 
-export function replyEditView(issueKey: string, text: string): ModalView {
+/** Slack 输入框上限；更长的草稿预填会被截断，保存后发到 Jira 的就是截断版 */
+const EDIT_MAX = 3000;
+
+export interface EditViewMeta {
+  issueKey: string;
+  /** 打开编辑框时的草稿消息 ts，保存时用来判断草稿是否已过期 */
+  ts: string;
+}
+
+export function replyEditView(issueKey: string, ts: string, text: string): ModalView {
+  if (text.length > EDIT_MAX) throw new Error(`草稿太长（${text.length} 字），超过 Slack 编辑框上限 ${EDIT_MAX} 字，不能在这里编辑`);
   return {
     type: 'modal',
     callback_id: REPLY_EDIT_VIEW,
-    private_metadata: issueKey,
+    private_metadata: JSON.stringify({ issueKey, ts } satisfies EditViewMeta),
     title: { type: 'plain_text', text: `编辑回复 ${issueKey}`.slice(0, 24) },
     submit: { type: 'plain_text', text: '保存' },
     close: { type: 'plain_text', text: '取消' },
@@ -221,7 +231,7 @@ export function replyEditView(issueKey: string, text: string): ModalView {
         type: 'input',
         block_id: 'draft',
         label: { type: 'plain_text', text: '回复内容（## 开头是小标题，- 开头是列表）' },
-        element: { type: 'plain_text_input', action_id: 'text', multiline: true, initial_value: text.slice(0, 3000), max_length: 3000 },
+        element: { type: 'plain_text_input', action_id: 'text', multiline: true, initial_value: text, max_length: EDIT_MAX },
       },
     ],
   };

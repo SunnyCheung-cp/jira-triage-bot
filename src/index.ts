@@ -21,7 +21,7 @@ import {
   slackApp,
   type MessageRef,
 } from './slack/app.js';
-import { Store } from './store.js';
+import { patchIssue, Store } from './store.js';
 import { createAnalyzer } from './triage/analyze.js';
 
 const dataDir = resolve(config.DATA_DIR);
@@ -83,9 +83,8 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
       const summary = await analyze(e);
       await sendTriage(summary, ref);
       // 点「回复」时要用分析结果生成草稿
-      store.update((s) => {
-        const rec = s.issues[e.issue.key];
-        if (rec) rec.triage = { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) };
+      patchIssue(store, e.issue, {
+        triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) },
       });
     } catch (err) {
       logger.error({ err, key: e.issue.key }, 'AI 分析失败');
@@ -94,10 +93,7 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
     }
   }
 
-  store.update((s) => {
-    const rec = s.issues[e.issue.key];
-    if (rec) rec.slack = ref;
-  });
+  patchIssue(store, e.issue, { slack: ref });
 }
 
 function recordDecision(key: string, decision: 'defer'): void {

@@ -68,3 +68,18 @@ export class Store {
     renameSync(tmp, this.file);
   }
 }
+
+/**
+ * 给任务记录打补丁；记录还不存在时先建一个。
+ * watcher 在 onChange 之后才写记录，新任务在 onChange 里写的字段要靠这里保留下来。
+ */
+export function patchIssue(
+  store: Store,
+  issue: { key: string; fields: { summary: string; updated: string } },
+  patch: Partial<IssueRecord>,
+): void {
+  store.update((s) => {
+    const prev = s.issues[issue.key] ?? { updated: issue.fields.updated, summary: issue.fields.summary };
+    s.issues[issue.key] = { ...prev, ...patch };
+  });
+}

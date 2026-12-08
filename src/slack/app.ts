@@ -15,6 +15,7 @@ import {
   replyDraftBlocks,
   replyEditView,
   triageBlocks,
+  type EditViewMeta,
   withDecisionMade,
   type ActionValue,
   type ChangeNotice,
@@ -208,6 +209,13 @@ function replyUi(client: webApi.WebClient, channel: string, threadTs: string): R
     showDraft: async (ref, d, issueKey) => {
       await client.chat.update({ ...ref, text: `${issueKey} 回复草稿`, blocks: replyDraftBlocks(issueKey, d) });
     },
+    retire: async (ref) => {
+      await client.chat.update({
+        ...ref,
+        text: '旧草稿',
+        blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: '_这条草稿已被新草稿替换_' }] }],
+      });
+    },
     askKind: async (issueKey) => {
       await post(`${issueKey} 回复用哪种模版？`, kindChooserBlocks(issueKey));
     },
@@ -238,8 +246,8 @@ export function onReply(flow: ReplyFlow): void {
     });
   };
 
-  button(REPLY_ACTIONS.send, async (ctx, ui) => ui.say(await flow.send(ctx.issueKey, ui)));
-  button(REPLY_ACTIONS.switch, async (ctx, ui) => flow.switchKind(ctx.issueKey, ui));
+  button(REPLY_ACTIONS.send, async (ctx, ui) => ui.say(await flow.send(ctx.issueKey, ui, ctx.ts)));
+  button(REPLY_ACTIONS.switch, async (ctx, ui) => flow.switchKind(ctx.issueKey, ui, ctx.ts));
 
   const choose = (kind: 'fix' | 'no_fix') => async (ctx: ButtonContext, ui: ReplyUi, { client }: ButtonArgs) => {
     await client.chat.update({
@@ -259,7 +267,7 @@ export function onReply(flow: ReplyFlow): void {
       await ui.say(`没有 ${ctx.issueKey} 的回复草稿，请重新点「回复」`);
       return;
     }
-    await client.views.open({ trigger_id: body.trigger_id, view: replyEditView(ctx.issueKey, text) });
+    await client.views.open({ trigger_id: body.trigger_id, view: replyEditView(ctx.issueKey, ctx.ts, text) });
   });
 
   slackApp.view(REPLY_EDIT_VIEW, async ({ ack, body, view, client }) => {
@@ -267,12 +275,12 @@ export function onReply(flow: ReplyFlow): void {
       await ack({ response_action: 'errors', errors: { draft: '只有这个机器人的主人可以修改。' } });
       return;
     }
-    const issueKey = view.private_metadata;
+    const { issueKey, ts } = JSON.parse(view.private_metadata) as EditViewMeta;
     const text = view.state.values.draft?.text?.value ?? '';
     const channel = await ownerDm();
     try {
-      // saveEdit 只用 showDraft 更新原草稿消息；thread 用不到，填草稿所在频道即可
-      await flow.saveEdit(issueKey, text, replyUi(client, channel, ''));
+      // saveEdit 只用 showDraft / retire 改草稿消息本身，用不到线程
+      await flow.saveEdit(issueKey, text, replyUi(client, channel, ts), ts);
       await ack();
     } catch (err) {
       await ack({ response_action: 'errors', errors: { draft: err instanceof Error ? err.message : String(err) } });

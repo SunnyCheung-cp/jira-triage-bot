@@ -88,11 +88,13 @@ describe('createReplyFlow', () => {
       return input.kind === 'fix' ? '## Root cause\nA' : "## Why this doesn't need a fix\nR";
     };
     const calls: Call[] = [];
+    let seq = 0;
     const ui: ReplyUi = {
       post: async (text) => {
         calls.push(['post', text]);
-        return { channel: 'D1', ts: '1.1' };
+        return { channel: 'D1', ts: `1.${++seq}` };
       },
+      retire: async (ref) => void calls.push(['retire', ref]),
       showDraft: async (ref, d) => void calls.push(['showDraft', ref, { ...d }]),
       askKind: async (key) => void calls.push(['askKind', key]),
       say: async (text) => void calls.push(['say', text]),
@@ -161,6 +163,27 @@ describe('createReplyFlow', () => {
     await t.flow.send('B2C-1', t.ui);
     assert.equal(await t.flow.send('B2C-1', t.ui), '已经发送过了');
     assert.equal(t.comments(), 1);
+  });
+
+  it('同时点两次发送只发一条评论', async () => {
+    const t = setup();
+    await t.flow.start('B2C-1', t.ui);
+    const [a, b] = await Promise.all([t.flow.send('B2C-1', t.ui), t.flow.send('B2C-1', t.ui)]);
+    assert.equal(t.comments(), 1);
+    assert.ok([a, b].includes('正在发送，请稍等'), `${a} / ${b}`);
+  });
+
+  it('旧草稿上的按钮不会发出新草稿', async () => {
+    const t = setup();
+    await t.flow.start('B2C-1', t.ui);
+    const old = t.store.get().issues['B2C-1']!.replyDraft!.ts;
+    await t.flow.switchKind('B2C-1', t.ui, old);
+    assert.ok(t.calls.some((c) => c[0] === 'retire' && (c[1] as { ts: string }).ts === old));
+    await assert.rejects(t.flow.send('B2C-1', t.ui, old), /已过期/);
+    await assert.rejects(t.flow.saveEdit('B2C-1', 'x', t.ui, old), /已过期/);
+    assert.equal(t.comments(), 0);
+    const current = t.store.get().issues['B2C-1']!.replyDraft!.ts;
+    assert.ok((await t.flow.send('B2C-1', t.ui, current)).startsWith('✅'));
   });
 
   it('保存空草稿报错', async () => {
