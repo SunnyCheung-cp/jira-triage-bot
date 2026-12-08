@@ -1,23 +1,102 @@
-import { join } from 'node:path';
 import type { Server } from 'node:http';
-import { config, jiraEnabled } from './config.js';
+import { join, resolve } from 'node:path';
+import { config, jiraEnabled, llmEnabled } from './config.js';
 import { JiraClient } from './jira/client.js';
+import type { IssueChangedEvent } from './jira/watcher.js';
 import { JiraWatcher } from './jira/watcher.js';
 import { ISSUE_KEY_RE, startWebhookServer } from './jira/webhook.js';
+import { BedrockClient } from './llm/bedrock.js';
 import { logger } from './logger.js';
-import { onCommand, sendChangeNotice, sendText, slackApp } from './slack/app.js';
+import {
+  onCommand,
+  onDecision,
+  replyInThread,
+  sendChangeNotice,
+  sendText,
+  sendTriage,
+  slackApp,
+  type MessageRef,
+} from './slack/app.js';
 import { Store } from './store.js';
+import { createAnalyzer } from './triage/analyze.js';
+
+const dataDir = resolve(config.DATA_DIR);
+const store = new Store(join(dataDir, 'state.json'));
 
 let watcher: JiraWatcher | undefined;
 let webhookServer: Server | undefined;
 
+const analyze = llmEnabled
+  ? createAnalyzer({
+      llm: new BedrockClient({ region: config.AWS_REGION!, apiKey: config.AWS_BEARER_TOKEN_BEDROCK! }),
+      model: config.ANALYSIS_MODEL,
+      workspaceDir: config.WORKSPACE_DIR,
+      reportsDir: join(dataDir, 'reports'),
+      displayBaseDir: process.cwd(),
+      limits: {
+        maxTurns: config.ANALYSIS_MAX_TURNS,
+        maxInputTokens: config.ANALYSIS_MAX_INPUT_TOKENS,
+        maxTokensPerTurn: 8_000,
+      },
+    })
+  : undefined;
+
+/** 有效变化 → （有 Bedrock 时）AI 分析 → 分诊卡片；分析失败时退回普通提醒 */
+async function handleChange(e: IssueChangedEvent): Promise<void> {
+  const notice = {
+    issueKey: e.issue.key,
+    title: e.issue.fields.summary,
+    url: e.url,
+    issueType: e.issue.fields.issuetype?.name,
+    priority: e.issue.fields.priority?.name,
+    status: e.issue.fields.status?.name,
+    changes: e.changes,
+  };
+
+  let ref: MessageRef;
+  if (!analyze) {
+    ref = await sendChangeNotice(notice);
+  } else {
+    ref = await sendText(`🔍 正在分析 <${e.url}|${e.issue.key}> ${e.issue.fields.summary}…`);
+    try {
+      const summary = await analyze(e);
+      await sendTriage(summary, ref);
+    } catch (err) {
+      logger.error({ err, key: e.issue.key }, 'AI 分析失败');
+      await sendChangeNotice(notice, ref);
+      await replyInThread(ref, `❌ AI 分析失败：${String(err).slice(0, 500)}\n可以私信发 \`分析 ${e.issue.key}\` 重试。`);
+    }
+  }
+
+  store.update((s) => {
+    const rec = s.issues[e.issue.key];
+    if (rec) rec.slack = ref;
+  });
+}
+
+function recordDecision(key: string, decision: 'defer' | 'close'): void {
+  store.update((s) => {
+    const rec = s.issues[key];
+    if (rec) rec.decision = decision;
+  });
+}
+
+onDecision('defer', async ({ issueKey, reply }) => {
+  recordDecision(issueKey, 'defer');
+  await reply(`⏸ 已暂缓 *${issueKey}*。之后有新的有效更新会重新分析并提醒你。`);
+});
+onDecision('close', async ({ issueKey, reply }) => {
+  recordDecision(issueKey, 'close');
+  await reply(`🗑 已标记 *${issueKey}* 为不修复（只记在本地，不改 Jira）。之后有新的有效更新仍会提醒你。`);
+});
+// 修复流程在 M4 实现，暂时沿用 slack/app.ts 里的默认回执
+
 function setupJira(): string {
   if (!jiraEnabled) {
     logger.warn('JIRA_BASE_URL / JIRA_EMAIL / JIRA_API_TOKEN 未填全，Jira 监控未启用');
-    return '（Jira 监控未启用：.env 里的 Jira 配置还没填全）';
+    return 'Jira 监控未启用（.env 里的 Jira 配置还没填全）';
   }
 
-  const store = new Store(join(config.DATA_DIR, 'state.json'));
   const jira = new JiraClient({
     baseUrl: config.JIRA_BASE_URL!,
     email: config.JIRA_EMAIL!,
@@ -29,23 +108,10 @@ function setupJira(): string {
     store,
     scopeJql: config.JIRA_SCOPE_JQL,
     ignoreOwn: config.IGNORE_OWN_CHANGES,
-    notify: sendText,
-    // M2：先发"有更新"提醒；M3 在这里换成"跑分析 → 发分诊卡片"
-    onChange: async ({ issue, url, changes }) => {
-      const msg = await sendChangeNotice({
-        issueKey: issue.key,
-        title: issue.fields.summary,
-        url,
-        issueType: issue.fields.issuetype?.name,
-        priority: issue.fields.priority?.name,
-        status: issue.fields.status?.name,
-        changes,
-      });
-      store.update((s) => {
-        const rec = s.issues[issue.key];
-        if (rec) rec.slack = msg;
-      });
+    notify: async (t) => {
+      await sendText(t);
     },
+    onChange: handleChange,
   });
 
   // webhook 模式下轮询改为每 30 分钟兜底一次（Mac 睡眠期间漏掉的推送靠它补）
@@ -60,25 +126,34 @@ function setupJira(): string {
     });
   }
 
+  const parseKey = (raw: string) => {
+    const k = raw.toUpperCase();
+    if (!ISSUE_KEY_RE.test(k)) throw new Error(`任务号格式不对：${raw}`);
+    return k;
+  };
+
   onCommand(/^(?:check|检查)$/i, '`检查` 立即检查一次 Jira 更新', async () =>
     watcher?.triggerPoll('manual') ? '🔍 已开始检查，有更新会单独发给你' : '⏳ 已经在检查中了',
   );
-  onCommand(/^(?:check|检查)\s+([A-Za-z][A-Za-z0-9_]*-\d+)$/i, '`检查 B2C-123` 检查指定任务', async (key) => {
-    const k = key.toUpperCase();
-    if (!ISSUE_KEY_RE.test(k)) return `任务号格式不对：${key}`;
+  onCommand(/^(?:check|检查)\s+(\S+)$/i, '`检查 B2C-123` 检查指定任务有没有新变化', async (raw) => {
+    const k = parseKey(raw);
     return watcher?.triggerIssue(k, 'manual') ? `🔍 正在检查 ${k}` : `⏳ ${k} 已在队列中`;
   });
+  onCommand(/^(?:analy[sz]e|分析)\s+(\S+)$/i, '`分析 B2C-123` 不管有没有变化，强制分析一次', async (raw) => {
+    const k = parseKey(raw);
+    if (!analyze) return 'AI 分析未启用（.env 里没有 Bedrock 配置）';
+    return watcher?.forceIssue(k) ? `🧠 已排队分析 ${k}，完成后发卡片给你` : `⏳ ${k} 已在队列中`;
+  });
 
-  return config.TRIGGER_MODE === 'webhook'
-    ? `（Jira：webhook 实时推送 + 每 30 分钟兜底轮询）`
-    : `（Jira：每 ${interval} 分钟轮询一次）`;
+  return config.TRIGGER_MODE === 'webhook' ? 'Jira：webhook 推送 + 每 30 分钟兜底轮询' : `Jira：每 ${interval} 分钟轮询`;
 }
 
 async function main(): Promise<void> {
   await slackApp.start();
   logger.info('Slack Socket Mode 已连接');
   const jiraStatus = setupJira();
-  await sendText(`🟢 Sunny-Sherlock 已上线，开始查案 🔍 ${jiraStatus}`);
+  const llmStatus = analyze ? `AI 分析：${config.ANALYSIS_MODEL.replace(/^.*anthropic\./, '')}` : 'AI 分析未启用';
+  await sendText(`🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus}`);
 }
 
 const shutdown = async (signal: string) => {

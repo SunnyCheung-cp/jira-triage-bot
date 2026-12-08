@@ -3,6 +3,7 @@
 > 状态：草案，待确认后再动手写代码
 > 已定的前提：跑在我的 Mac 上 · 只给我自己用 · 模型走公司 AWS Bedrock
 > 2026-12-08 变更：没有 B2C 项目管理员权限、建不了 Automation 规则 → **先用每 5 分钟轮询**，webhook 代码保留（`TRIGGER_MODE=webhook`）；状态存储用 JSON 文件代替 SQLite（单用户、零依赖）
+> M3 变更：不用 Claude Agent SDK，改为自写精简 Agent 循环 + Bedrock Converse API（API Key 鉴权）。依赖更少、工具和安全边界全在自己代码里、可用模拟模型测试、以后换模型只换 `src/llm/`
 
 ## 1. 要做成什么样
 
@@ -22,7 +23,7 @@ Jira Cloud ──(Automation: Send web request)──▶ ngrok 固定域名 ─�
                      ┌──────────── triage-bot (Node 20 + TypeScript) ────────────┐
                      │  webhook 接收 → 校验密钥 → 去重 → 任务队列（串行执行）      │
                      │  Jira REST：取任务详情和评论                                │
-                     │  Claude Agent SDK（Bedrock）                               │
+                     │  自写 Agent 循环 + Bedrock Converse（API Key）             │
                      │    ├─ 分析 Agent：只读（Read/Grep/Glob/git log）            │
                      │    └─ 修复 Agent：可编辑 + 受限 Bash（禁 push/reset 等）     │
                      │  状态：SQLite（任务、报告、决定、Slack 消息 ts）             │
@@ -41,7 +42,7 @@ Jira Cloud ──(Automation: Send web request)──▶ ngrok 固定域名 ─�
 | Slack | `@slack/bolt` + Socket Mode | Slack 这一侧不需要公网 URL；按钮回调走 WebSocket |
 | Jira 触发 | Jira Automation 规则"Send web request" | 项目管理员就能配，不需要 Jira 系统管理员；可以用 JQL 过滤 assignee |
 | 公网入口 | ngrok 免费固定域名（备选 Cloudflare Tunnel） | Mac 没有公网 IP，只把 `/jira/webhook` 这一个路径暴露出去 |
-| Agent | `@anthropic-ai/claude-agent-sdk` | 读写文件、grep、执行命令、hooks 都现成；`cwd` 设成工作区后会自动读 `CLAUDE.md` |
+| Agent | 自写循环（`src/agent/`）+ Bedrock Converse | 工具和安全边界全在自己代码里、可测试；工作区 `CLAUDE.md` 注入 system 提示词（原计划用 Claude Agent SDK，M3 时改掉） |
 | 模型 | Bedrock（`CLAUDE_CODE_USE_BEDROCK=1` + AWS profile） | 走公司账号；分析和修复用的模型可以分开配置 |
 | 存储 | SQLite（`better-sqlite3`） | 单用户、零运维；替代现在的 `state.json` |
 | 常驻 | launchd plist（参照 `.claude/scripts/com.careertakes.devlog.plist`） | 开机自动启动，崩溃后自动拉起 |
@@ -74,7 +75,7 @@ Jira Cloud ──(Automation: Send web request)──▶ ngrok 固定域名 ─�
 | M0 | 准备工作（需要你来做，见第 5 节） | 所有凭证拿到，填进 `.env` |
 | M1 ✅（代码完成，待 Slack 审批后实测） | 项目骨架 + Slack 私信 + 按钮往返 | 我点按钮后，机器人在线程里回复 |
 | M2 ✅ | 轮询（预留 webhook）+ Jira REST + 有效变化判断 + 去重 + 启动补抓 | 别人评论你的任务，5 分钟内收到提醒；自己的改动不提醒 |
-| M3 | 分析 Agent（只读）+ Slack 报告 | 拿一个真实任务跑出报告，并且引用了具体的文件和行号 |
+| M3 ✅（代码完成，待实测） | 分析 Agent（只读）+ Slack 报告 | 拿一个真实任务跑出报告，并且引用了具体的文件和行号 |
 | M4 | 修复流程 + 危险命令拦截 + 回贴 diff | 在测试分支上改通一个小 bug；`git push` 确认被拦截 |
 | M5 | 10:00 汇总 + launchd 常驻 + 停用旧的定时任务 `jira-triage-daily` | 重启 Mac 后机器人自动在线 |
 | M6 | 加固：日志、重试、单次 token 预算上限、报错时私信通知我 | 故意让 Bedrock 报错，能收到提醒 |

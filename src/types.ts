@@ -28,4 +28,6 @@ export interface TriageSummary {
   risk: '低' | '中' | '高';
   openQuestions: string[];
   reportPath?: string;
+  /** 卡片底部的小字：模型、轮数、token 用量 */
+  meta?: string;
 }

@@ -8,7 +8,7 @@ Jira 分诊 Slack 机器人：Jira 任务更新 → AI 分析原因 / 修复方�
 
 - [x] **M1** 项目骨架 + Slack 私信 + 按钮往返
 - [x] **M2** Jira 轮询（预留 webhook）+ 有效变化判断 + 去重 + 启动补抓
-- [ ] M3 分析 Agent（Bedrock，只读）
+- [x] **M3** AI 分析（Bedrock Sonnet，只读工具）→ 分诊卡片 + 完整报告
 - [ ] M4 修复流程 + 危险命令拦截
 - [ ] M5 每日 10:00 汇总 + launchd 常驻
 - [ ] M6 加固
@@ -67,6 +67,30 @@ npm run demo            # 发一张示例分诊卡片
 
 **以后切到 webhook：** 管理员建好 Jira Automation 规则后，设 `TRIGGER_MODE=webhook` + `JIRA_WEBHOOK_SECRET`，配合 ngrok 即可；轮询自动降为每 30 分钟兜底一次。
 
+## M3 上手：AI 分析
+
+1. `.env` 填 `AWS_BEARER_TOKEN_BEDROCK`、`AWS_REGION`，模型 ID 先用 curl 测通（见 `.env.example`）。
+2. `npm run dev`，上线消息会显示"AI 分析：claude-sonnet-…"。
+3. 私信发 `分析 B2C-123`（换成你手上真实的任务号）→ 先出现"🔍 正在分析…"，完成后变成分诊卡片。
+
+**卡片内容：** 问题现象、根本原因（带文件:行号和置信度）、修复方案、影响范围（含涉及仓库）、建议、待确认问题；底部是完整报告路径和用量（轮数、token、耗时）。完整报告在 `data/reports/YYYYMMDD-HHmm-KEY.md`。
+
+**安全边界（写死在代码里，有测试）：**
+- 只有只读工具：`list_dir`、`read_file`、`grep`、`find_files`、`git`（仅 status/log/diff/show/blame/branch 列出）
+- 只能访问 `WORKSPACE_DIR` 里的文件；`../`、绝对路径、符号链接越界都会被拒绝
+- 不能读 `.env*`、私钥、证书、`.npmrc`
+- 命令不经过 shell（防注入）；git 禁止 `--output`、`-c`、`--exec` 等会写文件/执行程序的参数
+- 单次分析最多 30 轮、累计输入 200 万 token（可在 `.env` 调）；system 和工具定义开了提示词缓存
+
+**分析失败时：** 卡片退回成普通的 🔔 更新提醒，线程里写明原因，私信 `分析 KEY` 可重试。
+
+**M3 验收：**
+
+- [ ] `分析 <真实任务号>` 能出卡片，根本原因引用了真实存在的文件和行号
+- [ ] 打开 `data/reports/` 里的报告，内容完整
+- [ ] 点 **暂缓** / **关闭** → `data/state.json` 里该任务的 `decision` 变成 `defer` / `close`
+- [ ] 看一下卡片底部的 token 用量，评估成本是否可以接受
+
 ## 命令
 
 | 命令 | 作用 |
@@ -75,4 +99,4 @@ npm run demo            # 发一张示例分诊卡片
 | `npm start` | 正常启动 |
 | `npm run demo` | 发示例卡片 |
 | `npm run typecheck` | 类型检查 |
-| `npm test` | 单元测试（模拟 Jira，不需要任何 token） |
+| `npm test` | 单元测试（模拟 Jira 和模型，不需要任何 token） |

@@ -24,7 +24,7 @@ export const MEANINGFUL_FIELDS = new Set([
   'link',
 ]);
 
-export type ChangeKind = 'new_to_me' | 'comment' | 'field';
+export type ChangeKind = 'new_to_me' | 'comment' | 'field' | 'manual';
 
 export interface IssueChange {
   kind: ChangeKind;
@@ -155,6 +155,7 @@ export function detectChanges(input: DetectInput): DetectResult {
 
 /** 一句话概括，用在 Slack 卡片的"触发"字段 */
 export function summarizeTrigger(changes: IssueChange[]): string {
+  if (changes.some((c) => c.kind === 'manual')) return '手动分析';
   if (changes.some((c) => c.kind === 'new_to_me')) return changes[0]!.detail;
   const kinds = new Set<string>();
   for (const c of changes) {

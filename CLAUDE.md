@@ -8,8 +8,8 @@ current.
 ## Stack
 
 Node 20+ · TypeScript (ESM, `NodeNext`, run with `tsx`, no build step) · `@slack/bolt` Socket Mode ·
-`zod` config · `pino` logs. Coming: `@anthropic-ai/claude-agent-sdk` on AWS Bedrock,
-`node-cron`. State is a JSON file, not SQLite (single user; revisit if that changes).
+`zod` config · `pino` logs · own agent loop on the Bedrock Converse API (API-key auth, no AWS SDK, no
+Claude Agent SDK). Coming: `node-cron`. State is a JSON file, not SQLite (single user; revisit if that changes).
 
 ## Layout
 
@@ -25,10 +25,15 @@ src/
 ├── jira/changes.ts   # pure: what counts as a meaningful change
 ├── jira/watcher.ts   # poll loop, baseline, catch-up, triggerIssue()
 ├── jira/webhook.ts   # optional receiver (TRIGGER_MODE=webhook)
+├── llm/types.ts      # provider-neutral message/tool types (Converse-shaped)
+├── llm/bedrock.ts    # Bedrock Converse client, prompt-cache points, retries
+├── agent/tools.ts    # read-only tools + Workspace path guard
+├── agent/loop.ts     # tool-use loop with turn/token limits and a finish tool
+├── triage/analyze.ts # prompts, submit_triage schema, report file, TriageSummary
 ├── slack/app.ts      # Bolt app, owner DM, decision actions, onDecision()/onCommand()
 ├── slack/blocks.ts   # Block Kit builders
 └── scripts/          # one-off scripts (demo card)
-test/                 # node:test via tsx; FakeJira mocks the REST API
+test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mocks the model
 ```
 
 ## Rules
@@ -37,6 +42,9 @@ test/                 # node:test via tsx; FakeJira mocks the REST API
   against `test/fakeJira.ts` — no real tokens in tests.
 - Only `index.ts` and `slack/*` may import `config.ts` (it validates Slack env and exits); `jira/*`,
   `store.ts`, `queue.ts` and future agent code take settings as options so tests run without a `.env`.
+- Every tool path goes through `Workspace.resolve()` (realpath + root check + secret-file deny list).
+  Tools never spawn a shell: `execFile` with an args array only. New tools or git args need a test in
+  `test/agent.test.ts` proving the unsafe variant is rejected.
 - Import Block Kit types from `@slack/types` (Bolt does not re-export `KnownBlock`).
 - Only `SLACK_OWNER_USER_ID` may trigger actions; non-owners get an ephemeral refusal.
 - Secrets live only in `.env` (git-ignored); add every new variable to `.env.example` and `config.ts`.

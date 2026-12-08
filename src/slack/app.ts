@@ -57,31 +57,48 @@ async function ownerDm(): Promise<string> {
   return id;
 }
 
-export async function sendText(text: string): Promise<void> {
-  await slackApp.client.chat.postMessage({ channel: await ownerDm(), text });
+export interface MessageRef {
+  channel: string;
+  ts: string;
 }
 
-export async function sendChangeNotice(n: ChangeNotice): Promise<{ channel: string; ts: string }> {
+export async function sendText(text: string): Promise<MessageRef> {
   const channel = await ownerDm();
-  const res = await slackApp.client.chat.postMessage({
-    channel,
-    text: `🔔 ${n.issueKey} 有更新：${n.title}`,
-    blocks: changeNoticeBlocks(n),
-    unfurl_links: false,
-  });
+  const res = await slackApp.client.chat.postMessage({ channel, text, unfurl_links: false });
+  if (!res.ts) throw new Error('发送私信失败：没有返回 ts');
+  return { channel, ts: res.ts };
+}
+
+export async function updateText(ref: MessageRef, text: string): Promise<void> {
+  await slackApp.client.chat.update({ ...ref, text, blocks: [] });
+}
+
+export async function replyInThread(ref: MessageRef, text: string): Promise<void> {
+  await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, unfurl_links: false });
+}
+
+/** 发送更新提醒；传 ref 时改写那条消息（例如替换"分析中…"占位） */
+export async function sendChangeNotice(n: ChangeNotice, ref?: MessageRef): Promise<MessageRef> {
+  const payload = { text: `🔔 ${n.issueKey} 有更新：${n.title}`, blocks: changeNoticeBlocks(n) };
+  if (ref) {
+    await slackApp.client.chat.update({ ...ref, ...payload });
+    return ref;
+  }
+  const channel = await ownerDm();
+  const res = await slackApp.client.chat.postMessage({ channel, ...payload, unfurl_links: false });
   if (!res.ts) throw new Error('发送更新提醒失败：没有返回 ts');
   return { channel, ts: res.ts };
 }
 
-/** 发送一张分诊卡片，返回消息位置，方便后续在线程里更新进度 */
-export async function sendTriage(summary: TriageSummary): Promise<{ channel: string; ts: string }> {
+/** 发送分诊卡片；传 ref 时把那条消息（"分析中…"）替换成卡片 */
+export async function sendTriage(summary: TriageSummary, ref?: MessageRef): Promise<MessageRef> {
+  const payload = { text: fallbackText(summary), blocks: triageBlocks(summary) };
+  if (ref) {
+    await slackApp.client.chat.update({ ...ref, ...payload });
+    return ref;
+  }
   const channel = await ownerDm();
-  const res = await slackApp.client.chat.postMessage({
-    channel,
-    text: fallbackText(summary),
-    blocks: triageBlocks(summary),
-    unfurl_links: false,
-  });
+  const res = await slackApp.client.chat.postMessage({ channel, ...payload, unfurl_links: false });
   if (!res.ts) throw new Error('发送分诊卡片失败：没有返回 ts');
   return { channel, ts: res.ts };
 }

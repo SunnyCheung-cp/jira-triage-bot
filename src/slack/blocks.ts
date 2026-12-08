@@ -56,11 +56,9 @@ export function triageBlocks(s: TriageSummary): KnownBlock[] {
   if (s.openQuestions.length > 0) {
     blocks.push(field('待确认问题', s.openQuestions.map((q) => `• ${q}`).join('\n')));
   }
-  if (s.reportPath) {
-    blocks.push({
-      type: 'context',
-      elements: [{ type: 'mrkdwn', text: `完整报告：\`${s.reportPath}\`` }],
-    });
+  const footer = [s.reportPath ? `完整报告：\`${s.reportPath}\`` : '', s.meta ?? ''].filter(Boolean).join(' · ');
+  if (footer) {
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: footer }] });
   }
 
   blocks.push({

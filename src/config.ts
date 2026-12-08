@@ -28,9 +28,14 @@ const schema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   DATA_DIR: z.string().default('./data'),
 
-  // M3+
-  AWS_PROFILE: optional,
+  // M3+ Bedrock：用 API Key（Bearer）鉴权
+  AWS_BEARER_TOKEN_BEDROCK: optional,
   AWS_REGION: optional,
+  ANALYSIS_MODEL: z.string().default('global.anthropic.claude-sonnet-5-5'),
+  FIX_MODEL: z.string().default('global.anthropic.claude-opus-5-5'),
+  /** 单次分析的上限：轮数、累计输入 token（每轮会重发整段对话，开了缓存后大部分按缓存价计费） */
+  ANALYSIS_MAX_TURNS: z.coerce.number().int().min(3).max(100).default(30),
+  ANALYSIS_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(2_000_000),
   WORKSPACE_DIR: z.string().default('/Users/cpuser/Desktop/office/project/career'),
 
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
@@ -53,3 +58,4 @@ export const config = parsed.data;
 export type Config = typeof config;
 
 export const jiraEnabled = Boolean(config.JIRA_BASE_URL && config.JIRA_EMAIL && config.JIRA_API_TOKEN);
+export const llmEnabled = Boolean(config.AWS_BEARER_TOKEN_BEDROCK && config.AWS_REGION);

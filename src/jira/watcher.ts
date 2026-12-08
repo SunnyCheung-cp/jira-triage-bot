@@ -89,6 +89,29 @@ export class JiraWatcher {
     });
   }
 
+  /** 不管有没有变化，强制分析一次（私信「分析 KEY」） */
+  forceIssue(key: string): boolean {
+    return this.queue.enqueue(`force:${key}`, async () => {
+      const { jira, store } = this.opts;
+      const issue = await jira.getIssue(key);
+      await this.opts.onChange({
+        issue,
+        url: jira.issueUrl(key),
+        changes: [{ kind: 'manual', at: this.now().toISOString(), detail: '手动要求分析' }],
+        source: 'manual',
+      });
+      store.update((s) => {
+        s.issues[key] = {
+          ...s.issues[key],
+          updated: issue.fields.updated,
+          summary: issue.fields.summary,
+          lastNotifiedAt: this.now().toISOString(),
+          decision: 'pending',
+        };
+      });
+    });
+  }
+
   idle(): Promise<void> {
     return this.queue.idle();
   }
