@@ -1,6 +1,6 @@
 # jira-triage-bot
 
-Jira 分诊 Slack 机器人：Jira 任务更新 → AI 分析原因 / 修复方案 / 影响 → Slack 私信里点 **修复 / 暂缓 / 关闭** → 选修复后在本地仓库改代码并回贴 diff。
+Jira 分诊 Slack 机器人：Jira 任务更新 → AI 分析原因 / 修复方案 / 影响 → Slack 私信里点 **修复 / 暂缓 / 回复** → 选修复后在本地仓库改代码并回贴 diff；选回复生成英文 Jira 评论草稿，确认后发到 Jira。
 
 架构与里程碑见 [`docs/PLAN.md`](docs/PLAN.md)。
 
@@ -88,7 +88,9 @@ npm run demo            # 发一张示例分诊卡片
 
 - [ ] `分析 <真实任务号>` 能出卡片，根本原因引用了真实存在的文件和行号
 - [ ] 打开 `data/reports/` 里的报告，内容完整
-- [ ] 点 **暂缓** / **关闭** → `data/state.json` 里该任务的 `decision` 变成 `defer` / `close`
+- [ ] 点 **暂缓** → `data/state.json` 里该任务的 `decision` 变成 `defer`
+- [ ] 点 **回复** → 线程里出现英文草稿（需要修复：Root cause / After the fix / QA suggestions；不需要修复：Why this doesn't need a fix）；**编辑** 能改、**换成另一种** 能重新生成
+- [ ] 草稿点 **发送到 Jira** → Jira 上出现格式正确的评论；需要修复时状态变成 In Progress；草稿按钮换成“已发送到 Jira”
 - [ ] 看一下卡片底部的 token 用量，评估成本是否可以接受
 
 ## 命令

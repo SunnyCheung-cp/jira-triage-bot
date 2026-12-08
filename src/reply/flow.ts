@@ -29,6 +29,8 @@ export interface ReplyFlow {
   saveEdit(issueKey: string, text: string, ui: ReplyUi): Promise<void>;
   /** 返回要在线程里说的话 */
   send(issueKey: string, ui: ReplyUi): Promise<string>;
+  /** 编辑对话框的初始内容；没有草稿时 undefined */
+  draftText(issueKey: string): string | undefined;
 }
 
 export interface ReplyFlowOptions {
@@ -49,6 +51,8 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
   };
 
   const flow: ReplyFlow = {
+    draftText: (key) => record(key)?.replyDraft?.text,
+
     async start(key, ui) {
       const triage = record(key)?.triage;
       if (!triage) {

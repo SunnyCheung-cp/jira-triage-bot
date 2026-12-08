@@ -1,6 +1,6 @@
 # jira-triage-bot
 
-Personal Slack bot: Jira update → Claude Agent analysis → Slack DM with Fix / Defer / Close buttons →
+Personal Slack bot: Jira update → Claude Agent analysis → Slack DM with Fix / Defer / Reply buttons →
 on Fix, edit code in the local CareerTakes repos and report the diff. Single user (the owner), runs on
 the owner's Mac. Plan and milestones: `docs/PLAN.md` — keep its milestone table and README checklist
 current.
@@ -21,7 +21,7 @@ src/
 ├── types.ts          # Decision, TriageSummary
 ├── store.ts          # JSON state (data/state.json), atomic writes
 ├── queue.ts          # serial queue — one job at a time
-├── jira/client.ts    # REST v3 (search/jql, issue, changelog), Basic auth
+├── jira/client.ts    # REST v3 (search/jql, issue, changelog, comment, transitions), Basic auth
 ├── jira/changes.ts   # pure: what counts as a meaningful change
 ├── jira/watcher.ts   # poll loop, baseline, catch-up, triggerIssue()
 ├── jira/webhook.ts   # optional receiver (TRIGGER_MODE=webhook)
@@ -30,7 +30,9 @@ src/
 ├── agent/tools.ts    # read-only tools + Workspace path guard
 ├── agent/loop.ts     # tool-use loop with turn/token limits and a finish tool
 ├── triage/analyze.ts # prompts, submit_triage schema, report file, TriageSummary
-├── slack/app.ts      # Bolt app, owner DM, decision actions, onDecision()/onCommand()
+├── reply/draft.ts    # English Jira reply drafts (submit_reply, fix / no_fix templates)
+├── reply/flow.ts     # reply flow: draft → edit / switch → send comment (+ In Progress)
+├── slack/app.ts      # Bolt app, owner DM, decision actions, onDecision()/onReply()/onCommand()
 ├── slack/blocks.ts   # Block Kit builders
 └── scripts/          # one-off scripts (demo card)
 test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mocks the model
@@ -54,6 +56,8 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   existing branch, delete files outside the target repo, deploy, or transition/comment on Jira. Stop
   and ask in the Slack thread when the target repo has uncommitted changes. Follow the target
   workspace's `CLAUDE.md` (`/Users/cpuser/Desktop/office/project/career/CLAUDE.md`).
+- Jira writes happen only after the owner clicks 「发送到 Jira」 on a reply draft: one comment, plus a
+  move to `In Progress` for fix-type replies. Nothing else writes to Jira.
 - User-facing Slack text is Chinese; code, comments for APIs and commits are English-or-Chinese as
   already used in the file.
 - Commits: Conventional Commits, one-line subject, no `Co-Authored-By` / "Generated with" lines.

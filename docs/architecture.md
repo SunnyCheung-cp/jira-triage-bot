@@ -1,6 +1,6 @@
 # 架构说明
 
-Sunny-Sherlock 是一个只给自己用的 Slack 机器人。Jira 任务有更新时，它在本地读代码分析原因、修复方案和影响，再通过 Slack 私信发一张分诊卡片，由你决定**修复 / 暂缓 / 关闭**。
+Sunny-Sherlock 是一个只给自己用的 Slack 机器人。Jira 任务有更新时，它在本地读代码分析原因、修复方案和影响，再通过 Slack 私信发一张分诊卡片，由你决定**修复 / 暂缓 / 回复**。
 
 - 运行位置：你的 Mac（以后可迁到服务器，代码不用改）
 - 使用者：只有你（`SLACK_OWNER_USER_ID`）
@@ -31,7 +31,7 @@ flowchart LR
     A --> R[(data/reports)]
     W <--> S[(data/state.json)]
     A --> B[Slack Bolt]
-    B --> D[决定处理<br/>暂缓 / 关闭 / 修复]
+    B --> D[决定处理<br/>暂缓 / 回复 / 修复]
     D --> S
     A -. 读代码 .-> WS[[CareerTakes 工作区<br/>pathfinder-web 等]]
   end
@@ -74,7 +74,7 @@ sequenceDiagram
     end
     W->>W: 记录 updated（发送成功后才记）
   end
-  U->>S: 点 修复 / 暂缓 / 关闭
+  U->>S: 点 修复 / 暂缓 / 回复
   S->>W: 记录决定（修复在 M4 实现）
 ```
 

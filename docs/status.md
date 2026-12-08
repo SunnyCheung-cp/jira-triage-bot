@@ -9,6 +9,7 @@
 | M1 | Slack 骨架、私信、按钮往返 | ✅ | ⏳ | 公司 Slack workspace 的安装申请**等管理员审批** |
 | M2 | Jira 轮询、有效变化判断、去重、启动补抓 | ✅ | ⏳ | 等 M1（Jira Token 已经准备好） |
 | M3 | AI 分析（只读 Agent）→ 分诊卡片 + 报告 | ✅ | ⏳ | **模型接入**：Bedrock 上的 Claude 受地区限制，要改接 Qwen 或 DeepSeek（见 [decisions.md #8](decisions.md)） |
+| M3.5 | 「回复」按钮：英文草稿 → 编辑 / 换模版 → 发 Jira 评论（需要修复时改 In Progress） | ✅ | ⏳ | 等 M1 和模型接入 |
 | M4 | 修复流程：建分支、改代码、跑 typecheck 和 lint、回贴 diff、拦截危险命令 | — | — | 等 M3 跑通 |
 | M5 | 每日 10:00 汇总、launchd 开机自启、停用桌面应用里的 `jira-triage-daily` 定时任务 | — | — | — |
 | M6 | 加固：失败提醒、单次预算、日志整理 | — | — | — |

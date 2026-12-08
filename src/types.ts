@@ -1,12 +1,13 @@
-export type Decision = 'fix' | 'defer' | 'close';
+export type Decision = 'fix' | 'defer' | 'reply';
 
 export const DECISION_LABEL: Record<Decision, string> = {
   fix: '修复',
   defer: '暂缓',
-  close: '关闭',
+  reply: '回复',
 };
 
-export type Recommendation = Decision | 'need_info';
+/** AI 的建议仍然可以是 close（不修），只是卡片上不再有「关闭」按钮 */
+export type Recommendation = 'fix' | 'defer' | 'close' | 'need_info';
 
 /** 分析结果在 Slack 卡片上展示的摘要（完整报告另存 Markdown） */
 export interface TriageSummary {

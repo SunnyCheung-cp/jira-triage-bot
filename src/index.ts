@@ -8,9 +8,12 @@ import { JiraWatcher } from './jira/watcher.js';
 import { ISSUE_KEY_RE, startWebhookServer } from './jira/webhook.js';
 import { BedrockClient } from './llm/bedrock.js';
 import { logger } from './logger.js';
+import { createReplyDrafter } from './reply/draft.js';
+import { createReplyFlow } from './reply/flow.js';
 import {
   onCommand,
   onDecision,
+  onReply,
   replyInThread,
   sendChangeNotice,
   sendText,
@@ -32,13 +35,21 @@ const proxiedFetch = ((input: string | URL, init?: RequestInit) =>
 let watcher: JiraWatcher | undefined;
 let webhookServer: Server | undefined;
 
-const analyze = llmEnabled
+const llm = llmEnabled
+  ? new BedrockClient({
+      region: config.AWS_REGION!,
+      apiKey: config.AWS_BEARER_TOKEN_BEDROCK!,
+      fetchImpl: proxiedFetch,
+    })
+  : undefined;
+
+const jira = jiraEnabled
+  ? new JiraClient({ baseUrl: config.JIRA_BASE_URL!, email: config.JIRA_EMAIL!, apiToken: config.JIRA_API_TOKEN! })
+  : undefined;
+
+const analyze = llm
   ? createAnalyzer({
-      llm: new BedrockClient({
-        region: config.AWS_REGION!,
-        apiKey: config.AWS_BEARER_TOKEN_BEDROCK!,
-        fetchImpl: proxiedFetch,
-      }),
+      llm,
       model: config.ANALYSIS_MODEL,
       workspaceDir: config.WORKSPACE_DIR,
       reportsDir: join(dataDir, 'reports'),
@@ -71,6 +82,11 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
     try {
       const summary = await analyze(e);
       await sendTriage(summary, ref);
+      // 点「回复」时要用分析结果生成草稿
+      store.update((s) => {
+        const rec = s.issues[e.issue.key];
+        if (rec) rec.triage = { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) };
+      });
     } catch (err) {
       logger.error({ err, key: e.issue.key }, 'AI 分析失败');
       await sendChangeNotice(notice, ref);
@@ -84,7 +100,7 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
   });
 }
 
-function recordDecision(key: string, decision: 'defer' | 'close'): void {
+function recordDecision(key: string, decision: 'defer'): void {
   store.update((s) => {
     const rec = s.issues[key];
     if (rec) rec.decision = decision;
@@ -95,23 +111,20 @@ onDecision('defer', async ({ issueKey, reply }) => {
   recordDecision(issueKey, 'defer');
   await reply(`⏸ 已暂缓 *${issueKey}*。之后有新的有效更新会重新分析并提醒你。`);
 });
-onDecision('close', async ({ issueKey, reply }) => {
-  recordDecision(issueKey, 'close');
-  await reply(`🗑 已标记 *${issueKey}* 为不修复（只记在本地，不改 Jira）。之后有新的有效更新仍会提醒你。`);
-});
+onReply(
+  createReplyFlow({
+    store,
+    jira,
+    drafter: llm ? createReplyDrafter({ llm, model: config.ANALYSIS_MODEL }) : undefined,
+  }),
+);
 // 修复流程在 M4 实现，暂时沿用 slack/app.ts 里的默认回执
 
 function setupJira(): string {
-  if (!jiraEnabled) {
+  if (!jira) {
     logger.warn('JIRA_BASE_URL / JIRA_EMAIL / JIRA_API_TOKEN 未填全，Jira 监控未启用');
     return 'Jira 监控未启用（.env 里的 Jira 配置还没填全）';
   }
-
-  const jira = new JiraClient({
-    baseUrl: config.JIRA_BASE_URL!,
-    email: config.JIRA_EMAIL!,
-    apiToken: config.JIRA_API_TOKEN!,
-  });
 
   watcher = new JiraWatcher({
     jira,

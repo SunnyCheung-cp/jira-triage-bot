@@ -1,11 +1,26 @@
-import type { KnownBlock } from '@slack/types';
+import type { KnownBlock, ModalView } from '@slack/types';
+import { REPLY_KIND_LABEL } from '../reply/draft.js';
+import type { ReplyDraftRecord } from '../store.js';
 import { DECISION_LABEL, type Decision, type TriageSummary } from '../types.js';
 
 export const ACTION_IDS: Record<Decision, string> = {
   fix: 'triage_fix',
   defer: 'triage_defer',
-  close: 'triage_close',
+  reply: 'triage_reply',
 };
+
+/** 旧卡片上还留着的「关闭」按钮 */
+export const LEGACY_CLOSE_ACTION = 'triage_close';
+
+export const REPLY_ACTIONS = {
+  send: 'reply_send',
+  edit: 'reply_edit',
+  switch: 'reply_switch',
+  chooseFix: 'reply_choose_fix',
+  chooseNoFix: 'reply_choose_no_fix',
+} as const;
+
+export const REPLY_EDIT_VIEW = 'reply_edit_view';
 
 const RECOMMENDATION_LABEL: Record<TriageSummary['recommendation'], string> = {
   fix: '🛠 建议修复',
@@ -89,9 +104,8 @@ export function triageBlocks(s: TriageSummary): KnownBlock[] {
       },
       {
         type: 'button',
-        action_id: ACTION_IDS.close,
-        text: { type: 'plain_text', text: '🗑 关闭' },
-        style: 'danger',
+        action_id: ACTION_IDS.reply,
+        text: { type: 'plain_text', text: '💬 回复' },
         value,
       },
     ],
@@ -117,6 +131,100 @@ export function withDecisionMade(
         }
       : b,
   );
+}
+
+const formatAt = (iso: string) =>
+  new Date(iso).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+
+/** 轻量 Markdown → Slack mrkdwn：`## X` → *X*，`- ` → • */
+const toMrkdwn = (text: string) =>
+  text
+    .split('\n')
+    .map((l) => l.replace(/^#{1,6}\s+(.*)$/, '*$1*').replace(/^\s*[-*]\s+/, '• '))
+    .join('\n');
+
+export function replyDraftBlocks(issueKey: string, d: ReplyDraftRecord): KnownBlock[] {
+  const value = JSON.stringify({ issueKey } satisfies ActionValue);
+  const other = d.kind === 'fix' ? 'no_fix' : 'fix';
+  const blocks: KnownBlock[] = [
+    { type: 'context', elements: [{ type: 'mrkdwn', text: `💬 *${issueKey}* 回复草稿（${REPLY_KIND_LABEL[d.kind]}）` }] },
+    { type: 'section', text: { type: 'mrkdwn', text: clip(toMrkdwn(d.text)) } },
+  ];
+
+  if (d.sentAt) {
+    const link = d.commentUrl ? ` · <${d.commentUrl}|查看评论>` : '';
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `✅ 已发送到 Jira${link} · ${formatAt(d.sentAt)}` }] });
+    return blocks;
+  }
+
+  blocks.push({
+    type: 'actions',
+    block_id: 'reply_draft',
+    elements: [
+      {
+        type: 'button',
+        action_id: REPLY_ACTIONS.send,
+        text: { type: 'plain_text', text: '📤 发送到 Jira' },
+        style: 'primary',
+        value,
+        confirm: {
+          title: { type: 'plain_text', text: '发送到 Jira？' },
+          text: {
+            type: 'mrkdwn',
+            text:
+              d.kind === 'fix'
+                ? `会以你的身份在 *${issueKey}* 发这条评论，并把状态改成 *In Progress*。`
+                : `会以你的身份在 *${issueKey}* 发这条评论，不改状态。`,
+          },
+          confirm: { type: 'plain_text', text: '发送' },
+          deny: { type: 'plain_text', text: '取消' },
+        },
+      },
+      { type: 'button', action_id: REPLY_ACTIONS.edit, text: { type: 'plain_text', text: '✏️ 编辑' }, value },
+      {
+        type: 'button',
+        action_id: REPLY_ACTIONS.switch,
+        text: { type: 'plain_text', text: `🔁 换成「${REPLY_KIND_LABEL[other]}」` },
+        value,
+      },
+    ],
+  });
+  return blocks;
+}
+
+/** AI 建议是「需要更多信息」时，先让你选模版 */
+export function kindChooserBlocks(issueKey: string): KnownBlock[] {
+  const value = JSON.stringify({ issueKey } satisfies ActionValue);
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: `AI 判断 *${issueKey}* 还需要更多信息。这次回复用哪种模版？` } },
+    {
+      type: 'actions',
+      block_id: 'reply_kind',
+      elements: [
+        { type: 'button', action_id: REPLY_ACTIONS.chooseFix, text: { type: 'plain_text', text: '🛠 需要修复' }, value },
+        { type: 'button', action_id: REPLY_ACTIONS.chooseNoFix, text: { type: 'plain_text', text: '🙅 不需要修复' }, value },
+      ],
+    },
+  ];
+}
+
+export function replyEditView(issueKey: string, text: string): ModalView {
+  return {
+    type: 'modal',
+    callback_id: REPLY_EDIT_VIEW,
+    private_metadata: issueKey,
+    title: { type: 'plain_text', text: `编辑回复 ${issueKey}`.slice(0, 24) },
+    submit: { type: 'plain_text', text: '保存' },
+    close: { type: 'plain_text', text: '取消' },
+    blocks: [
+      {
+        type: 'input',
+        block_id: 'draft',
+        label: { type: 'plain_text', text: '回复内容（## 开头是小标题，- 开头是列表）' },
+        element: { type: 'plain_text_input', action_id: 'text', multiline: true, initial_value: text.slice(0, 3000), max_length: 3000 },
+      },
+    ],
+  };
 }
 
 export function fallbackText(s: TriageSummary): string {

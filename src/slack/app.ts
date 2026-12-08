@@ -1,12 +1,19 @@
-import { App, LogLevel, type BlockAction, type ButtonAction } from '@slack/bolt';
+import { App, LogLevel, type BlockAction, type ButtonAction, type webApi } from '@slack/bolt';
 import type { KnownBlock } from '@slack/types';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import { DECISION_LABEL, type Decision, type TriageSummary } from '../types.js';
+import type { ReplyFlow, ReplyUi } from '../reply/flow.js';
 import {
   ACTION_IDS,
   changeNoticeBlocks,
   fallbackText,
+  kindChooserBlocks,
+  LEGACY_CLOSE_ACTION,
+  REPLY_ACTIONS,
+  REPLY_EDIT_VIEW,
+  replyDraftBlocks,
+  replyEditView,
   triageBlocks,
   withDecisionMade,
   type ActionValue,
@@ -37,8 +44,7 @@ const handlers: Record<Decision, DecisionHandler> = {
     reply(`🛠 已收到：修复 *${issueKey}*。（修复流程在 M4 实现，目前只做按钮回执测试）`),
   defer: async ({ reply, issueKey }) =>
     reply(`⏸ 已暂缓 *${issueKey}*。任务之后有新的有效更新时会重新分析并提醒你。`),
-  close: async ({ reply, issueKey }) =>
-    reply(`🗑 已标记 *${issueKey}* 为不修复（仅本地记录，不改 Jira）。`),
+  reply: async ({ reply, issueKey }) => reply(`💬 回复功能还没接上（${issueKey}）`),
 };
 
 export function onDecision(decision: Decision, handler: DecisionHandler): void {
@@ -103,43 +109,66 @@ export async function sendTriage(summary: TriageSummary, ref?: MessageRef): Prom
   return { channel, ts: res.ts };
 }
 
+interface ButtonContext {
+  issueKey: string;
+  userId: string;
+  channel: string;
+  /** 被点的那条消息 */
+  ts: string;
+  /** 被点消息所在的线程（卡片本身就是线程根） */
+  threadTs: string;
+  original: KnownBlock[];
+}
+
+type ButtonArgs = { body: BlockAction<ButtonAction>; action: ButtonAction; client: webApi.WebClient };
+
+/** 按钮回调的公共检查：只认 owner，解析 value 里的任务号 */
+async function checkButton({ body, action, client }: ButtonArgs, label: string): Promise<ButtonContext | undefined> {
+  const userId = body.user.id;
+  const channel = body.channel?.id;
+  const ts = body.message?.ts;
+  if (!channel || !ts) {
+    logger.warn({ label }, '按钮回调缺少 channel 或 message ts');
+    return undefined;
+  }
+
+  if (userId !== config.SLACK_OWNER_USER_ID) {
+    await client.chat.postEphemeral({ channel, user: userId, text: '只有这个机器人的主人可以做决定。' });
+    logger.warn({ userId, label }, '非 owner 点击了按钮，已拒绝');
+    return undefined;
+  }
+
+  let issueKey: string;
+  try {
+    issueKey = (JSON.parse(action.value ?? '{}') as ActionValue).issueKey;
+    if (!issueKey) throw new Error('empty');
+  } catch {
+    logger.error({ value: action.value }, '按钮 value 解析失败');
+    return undefined;
+  }
+
+  const threadTs = (body.message?.thread_ts as string | undefined) ?? ts;
+  return { issueKey, userId, channel, ts, threadTs, original: (body.message?.blocks ?? []) as KnownBlock[] };
+}
+
 function registerDecisionAction(decision: Decision): void {
   slackApp.action<BlockAction<ButtonAction>>(ACTION_IDS[decision], async ({ ack, body, action, client }) => {
     await ack();
-
-    const userId = body.user.id;
-    const channel = body.channel?.id;
-    const ts = body.message?.ts;
-    if (!channel || !ts) {
-      logger.warn({ decision }, '按钮回调缺少 channel 或 message ts');
-      return;
-    }
-
-    if (userId !== config.SLACK_OWNER_USER_ID) {
-      await client.chat.postEphemeral({ channel, user: userId, text: '只有这个机器人的主人可以做决定。' });
-      logger.warn({ userId, decision }, '非 owner 点击了按钮，已拒绝');
-      return;
-    }
-
-    let issueKey: string;
-    try {
-      issueKey = (JSON.parse(action.value ?? '{}') as ActionValue).issueKey;
-      if (!issueKey) throw new Error('empty');
-    } catch {
-      logger.error({ value: action.value }, '按钮 value 解析失败');
-      return;
-    }
+    const ctx = await checkButton({ body, action, client }, decision);
+    if (!ctx) return;
+    const { issueKey, channel, ts, userId } = ctx;
 
     logger.info({ issueKey, decision }, '收到决定');
 
-    // 先把按钮换成"已决定"，防止重复点击
-    const original = (body.message?.blocks ?? []) as KnownBlock[];
-    await client.chat.update({
-      channel,
-      ts,
-      text: `${issueKey}：${DECISION_LABEL[decision]}`,
-      blocks: withDecisionMade(original, decision, userId),
-    });
+    // 先把按钮换成"已决定"，防止重复点击；「回复」不锁卡片，之后还能点修复 / 暂缓
+    if (decision !== 'reply') {
+      await client.chat.update({
+        channel,
+        ts,
+        text: `${issueKey}：${DECISION_LABEL[decision]}`,
+        blocks: withDecisionMade(ctx.original, decision, userId),
+      });
+    }
 
     const reply: DecisionContext['reply'] = async (text, blocks) => {
       await client.chat.postMessage({ channel, thread_ts: ts, text, ...(blocks ? { blocks } : {}) });
@@ -155,6 +184,101 @@ function registerDecisionAction(decision: Decision): void {
 }
 
 (Object.keys(ACTION_IDS) as Decision[]).forEach(registerDecisionAction);
+
+slackApp.action<BlockAction<ButtonAction>>(LEGACY_CLOSE_ACTION, async ({ ack, body, action, client }) => {
+  await ack();
+  const ctx = await checkButton({ body, action, client }, 'close');
+  if (!ctx) return;
+  await client.chat.postMessage({
+    channel: ctx.channel,
+    thread_ts: ctx.threadTs,
+    text: '「关闭」已经去掉了，用「回复」写不修复的理由',
+  });
+});
+
+// ---- 回复草稿 ----
+function replyUi(client: webApi.WebClient, channel: string, threadTs: string): ReplyUi {
+  const post = async (text: string, blocks?: KnownBlock[]) => {
+    const res = await client.chat.postMessage({ channel, thread_ts: threadTs, text, ...(blocks ? { blocks } : {}) });
+    if (!res.ts) throw new Error('发送消息失败：没有返回 ts');
+    return { channel, ts: res.ts };
+  };
+  return {
+    post: (text) => post(text),
+    showDraft: async (ref, d, issueKey) => {
+      await client.chat.update({ ...ref, text: `${issueKey} 回复草稿`, blocks: replyDraftBlocks(issueKey, d) });
+    },
+    askKind: async (issueKey) => {
+      await post(`${issueKey} 回复用哪种模版？`, kindChooserBlocks(issueKey));
+    },
+    say: async (text) => {
+      await post(text);
+    },
+  };
+}
+
+/** 注册回复草稿相关的按钮和编辑对话框 */
+export function onReply(flow: ReplyFlow): void {
+  onDecision('reply', async ({ issueKey, channel, threadTs }) => {
+    await flow.start(issueKey, replyUi(slackApp.client, channel, threadTs));
+  });
+
+  const button = (actionId: string, run: (ctx: ButtonContext, ui: ReplyUi, args: ButtonArgs) => Promise<void>) => {
+    slackApp.action<BlockAction<ButtonAction>>(actionId, async ({ ack, body, action, client }) => {
+      await ack();
+      const ctx = await checkButton({ body, action, client }, actionId);
+      if (!ctx) return;
+      const ui = replyUi(client, ctx.channel, ctx.threadTs);
+      try {
+        await run(ctx, ui, { body, action, client });
+      } catch (err) {
+        logger.error({ err, issueKey: ctx.issueKey, actionId }, '处理回复操作时出错');
+        await ui.say(`❌ ${ctx.issueKey} 回复操作出错：${String(err).slice(0, 500)}`);
+      }
+    });
+  };
+
+  button(REPLY_ACTIONS.send, async (ctx, ui) => ui.say(await flow.send(ctx.issueKey, ui)));
+  button(REPLY_ACTIONS.switch, async (ctx, ui) => flow.switchKind(ctx.issueKey, ui));
+
+  const choose = (kind: 'fix' | 'no_fix') => async (ctx: ButtonContext, ui: ReplyUi, { client }: ButtonArgs) => {
+    await client.chat.update({
+      channel: ctx.channel,
+      ts: ctx.ts,
+      text: `${ctx.issueKey}：已选择模版`,
+      blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: `✅ 已选择「${kind === 'fix' ? '需要修复' : '不需要修复'}」` }] }],
+    });
+    await flow.generate(ctx.issueKey, kind, ui);
+  };
+  button(REPLY_ACTIONS.chooseFix, choose('fix'));
+  button(REPLY_ACTIONS.chooseNoFix, choose('no_fix'));
+
+  button(REPLY_ACTIONS.edit, async (ctx, ui, { body, client }) => {
+    const text = flow.draftText(ctx.issueKey);
+    if (text === undefined) {
+      await ui.say(`没有 ${ctx.issueKey} 的回复草稿，请重新点「回复」`);
+      return;
+    }
+    await client.views.open({ trigger_id: body.trigger_id, view: replyEditView(ctx.issueKey, text) });
+  });
+
+  slackApp.view(REPLY_EDIT_VIEW, async ({ ack, body, view, client }) => {
+    if (body.user.id !== config.SLACK_OWNER_USER_ID) {
+      await ack({ response_action: 'errors', errors: { draft: '只有这个机器人的主人可以修改。' } });
+      return;
+    }
+    const issueKey = view.private_metadata;
+    const text = view.state.values.draft?.text?.value ?? '';
+    const channel = await ownerDm();
+    try {
+      // saveEdit 只用 showDraft 更新原草稿消息；thread 用不到，填草稿所在频道即可
+      await flow.saveEdit(issueKey, text, replyUi(client, channel, ''));
+      await ack();
+    } catch (err) {
+      await ack({ response_action: 'errors', errors: { draft: err instanceof Error ? err.message : String(err) } });
+    }
+  });
+}
 
 // ---- 私信指令（只响应 owner）----
 type CommandHandler = (args: string) => Promise<string>;

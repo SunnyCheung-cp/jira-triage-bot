@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { adfToText, textToAdf } from '../src/jira/adf.js';
 import { jiraTime, summarizeTrigger } from '../src/jira/changes.js';
+import type { KnownBlock } from '@slack/types';
 import { startWebhookServer } from '../src/jira/webhook.js';
+import { replyDraftBlocks, replyEditView, triageBlocks } from '../src/slack/blocks.js';
+import type { ReplyDraftRecord } from '../src/store.js';
+import type { TriageSummary } from '../src/types.js';
 
 describe('adfToText', () => {
   it('段落、列表、换行、提及', () => {
@@ -77,5 +81,60 @@ describe('webhook server', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+const CARD: TriageSummary = {
+  issueKey: 'B2C-1',
+  title: 't',
+  issueType: 'Bug',
+  priority: 'High',
+  status: 'To Do',
+  trigger: '新评论',
+  symptom: 's',
+  rootCause: 'r',
+  fixPlan: 'f',
+  impact: 'i',
+  recommendation: 'fix',
+  recommendationReason: 'why',
+  effort: 'S',
+  risk: '低',
+  openQuestions: [],
+};
+
+const sectionTexts = (blocks: KnownBlock[]) =>
+  blocks.flatMap((b) => (b.type === 'section' && b.text ? [b.text.text] : []));
+
+describe('Slack blocks', () => {
+  it('卡片按钮是修复 / 暂缓 / 回复', () => {
+    const actions = triageBlocks(CARD).find((b) => b.type === 'actions');
+    assert.ok(actions && actions.type === 'actions');
+    assert.deepEqual(
+      actions.elements.map((e) => ('action_id' in e ? e.action_id : '')),
+      ['triage_fix', 'triage_defer', 'triage_reply'],
+    );
+  });
+
+  it('草稿块截断但保留完整文本', () => {
+    const d: ReplyDraftRecord = { kind: 'fix', text: `## Root cause\n${'x'.repeat(5000)}`, channel: 'D', ts: '1' };
+    const before = d.text;
+    const blocks = replyDraftBlocks('B2C-1', d);
+    assert.ok(sectionTexts(blocks).every((t) => t.length <= 3000));
+    assert.ok(sectionTexts(blocks).some((t) => t.includes('*Root cause*')));
+    assert.equal(d.text, before);
+    assert.ok(blocks.some((b) => b.type === 'actions'));
+  });
+
+  it('已发送草稿没有按钮', () => {
+    const d: ReplyDraftRecord = { kind: 'no_fix', text: 'x', channel: 'D', ts: '1', sentAt: '2026-12-08T02:00:00Z', commentUrl: 'https://j/1' };
+    const blocks = replyDraftBlocks('B2C-1', d);
+    assert.ok(!blocks.some((b) => b.type === 'actions'));
+    assert.match(JSON.stringify(blocks), /已发送到 Jira/);
+  });
+
+  it('编辑对话框带上草稿', () => {
+    const view = replyEditView('B2C-1', 'abc');
+    assert.equal(view.private_metadata, 'B2C-1');
+    assert.match(JSON.stringify(view.blocks), /"initial_value":"abc"/);
   });
 });
