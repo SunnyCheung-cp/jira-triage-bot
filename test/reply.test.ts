@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createReplyDrafter, defaultReplyKind } from '../src/reply/draft.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { JiraClient } from '../src/jira/client.js';
+import { createReplyDrafter, defaultReplyKind, type DraftInput, type ReplyDrafter } from '../src/reply/draft.js';
+import { createReplyFlow, type ReplyUi } from '../src/reply/flow.js';
+import { Store } from '../src/store.js';
 import type { TriageSummary } from '../src/types.js';
+import { FakeJira } from './fakeJira.js';
 import { ScriptedLlm, use } from './scriptedLlm.js';
 
-export const SUMMARY: TriageSummary = {
+const SUMMARY: TriageSummary = {
   issueKey: 'B2C-1',
   title: '倒计时显示 NaN',
   issueType: 'Bug',
@@ -55,5 +62,119 @@ describe('createReplyDrafter', () => {
     const llm = new ScriptedLlm([[use('submit_reply', { root_cause: 'A' })], [use('submit_reply', { root_cause: 'A' })]]);
     await assert.rejects(createReplyDrafter({ llm, model: 'm' })({ summary: SUMMARY, report: '', kind: 'fix' }));
     assert.match(JSON.stringify(llm.requests[1]!.messages.at(-1)), /格式有误/);
+  });
+});
+
+describe('createReplyFlow', () => {
+  type Call = [string, ...unknown[]];
+  function setup(opts: { triage?: Partial<TriageSummary> & { reportFile?: string } | null } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'reply-'));
+    const store = new Store(join(dir, 'state.json'));
+    const fake = new FakeJira();
+    fake.addIssue('B2C-1');
+    const jira = new JiraClient({ baseUrl: 'https://x.atlassian.net', email: 'a', apiToken: 't', fetchImpl: fake.fetch });
+    const reportFile = join(dir, 'report.md');
+    writeFileSync(reportFile, 'REPORT');
+    store.update((s) => {
+      s.issues['B2C-1'] = {
+        updated: 'x',
+        summary: 's',
+        ...(opts.triage === null ? {} : { triage: { ...SUMMARY, reportFile, ...opts.triage } }),
+      };
+    });
+    const drafts: DraftInput[] = [];
+    const drafter: ReplyDrafter = async (input) => {
+      drafts.push(input);
+      return input.kind === 'fix' ? '## Root cause\nA' : "## Why this doesn't need a fix\nR";
+    };
+    const calls: Call[] = [];
+    const ui: ReplyUi = {
+      post: async (text) => {
+        calls.push(['post', text]);
+        return { channel: 'D1', ts: '1.1' };
+      },
+      showDraft: async (ref, d) => void calls.push(['showDraft', ref, { ...d }]),
+      askKind: async (key) => void calls.push(['askKind', key]),
+      say: async (text) => void calls.push(['say', text]),
+    };
+    const flow = createReplyFlow({ store, jira, drafter });
+    const comments = () => fake.issues.get('B2C-1')!.issue.fields.comment!.total;
+    const status = () => fake.issues.get('B2C-1')!.issue.fields.status?.name;
+    return { store, fake, flow, ui, calls, drafts, comments, status };
+  }
+
+  it('没有分析结果时提示先分析', async () => {
+    const t = setup({ triage: null });
+    await t.flow.start('B2C-1', t.ui);
+    assert.equal(t.drafts.length, 0);
+    assert.match(String(t.calls.find((c) => c[0] === 'say')?.[1]), /分析 B2C-1/);
+  });
+
+  it('need_info 先让你选模版', async () => {
+    const t = setup({ triage: { recommendation: 'need_info' } });
+    await t.flow.start('B2C-1', t.ui);
+    assert.deepEqual(t.calls, [['askKind', 'B2C-1']]);
+    assert.equal(t.drafts.length, 0);
+  });
+
+  it('报告文件缺失时只用摘要生成', async () => {
+    const t = setup({ triage: { reportFile: '/no/such/file.md' } });
+    await t.flow.start('B2C-1', t.ui);
+    assert.equal(t.drafts[0]?.report, '');
+    assert.ok(t.calls.some((c) => c[0] === 'showDraft'));
+  });
+
+  it('发送 fix 草稿：评论 + In Progress', async () => {
+    const t = setup();
+    await t.flow.start('B2C-1', t.ui);
+    assert.equal(t.drafts[0]?.report, 'REPORT');
+    const msg = await t.flow.send('B2C-1', t.ui);
+    assert.ok(msg.startsWith('✅ 已发到 Jira，状态改为 In Progress'), msg);
+    assert.match(msg, /focusedCommentId=/);
+    assert.equal(t.comments(), 1);
+    assert.equal(t.status(), 'In Progress');
+    assert.ok(t.store.get().issues['B2C-1']!.replyDraft?.sentAt);
+  });
+
+  it('发送 no_fix 草稿不改状态', async () => {
+    const t = setup({ triage: { recommendation: 'close' } });
+    await t.flow.start('B2C-1', t.ui);
+    assert.equal(t.store.get().issues['B2C-1']!.replyDraft?.kind, 'no_fix');
+    const msg = await t.flow.send('B2C-1', t.ui);
+    assert.ok(msg.startsWith('✅ 已发到 Jira'));
+    assert.equal(t.comments(), 1);
+    assert.equal(t.status(), 'To Do');
+  });
+
+  it('没有转换时仍然发评论', async () => {
+    const t = setup();
+    t.fake.transitions = [];
+    await t.flow.start('B2C-1', t.ui);
+    const msg = await t.flow.send('B2C-1', t.ui);
+    assert.equal(t.comments(), 1);
+    assert.match(msg, /没有到 In Progress 的转换/);
+  });
+
+  it('重复发送只发一次', async () => {
+    const t = setup();
+    await t.flow.start('B2C-1', t.ui);
+    await t.flow.send('B2C-1', t.ui);
+    assert.equal(await t.flow.send('B2C-1', t.ui), '已经发送过了');
+    assert.equal(t.comments(), 1);
+  });
+
+  it('保存空草稿报错', async () => {
+    const t = setup();
+    await t.flow.start('B2C-1', t.ui);
+    await assert.rejects(t.flow.saveEdit('B2C-1', '   ', t.ui), /不能为空/);
+    await t.flow.saveEdit('B2C-1', 'new', t.ui);
+    assert.equal(t.store.get().issues['B2C-1']!.replyDraft?.text, 'new');
+  });
+
+  it('换模版', async () => {
+    const t = setup();
+    await t.flow.start('B2C-1', t.ui);
+    await t.flow.switchKind('B2C-1', t.ui);
+    assert.equal(t.store.get().issues['B2C-1']!.replyDraft?.kind, 'no_fix');
   });
 });

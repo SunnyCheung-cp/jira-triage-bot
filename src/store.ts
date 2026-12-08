@@ -1,15 +1,31 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Decision } from './types.js';
+import type { ReplyKind } from './reply/draft.js';
+import type { Decision, TriageSummary } from './types.js';
 
 export interface IssueRecord {
   /** 最近一次处理过的 Jira updated 时间 */
   updated: string;
   summary: string;
   lastNotifiedAt?: string;
-  decision?: Decision | 'pending';
+  /** 'close' 是去掉「关闭」按钮之前的旧记录 */
+  decision?: Decision | 'close' | 'pending';
   /** 对应 Slack 卡片位置，M3/M4 用来在线程里更新 */
   slack?: { channel: string; ts: string };
+  /** 最近一次分析结果；reportFile 是完整报告的绝对路径 */
+  triage?: TriageSummary & { reportFile?: string };
+  replyDraft?: ReplyDraftRecord;
+}
+
+export interface ReplyDraftRecord {
+  kind: ReplyKind;
+  /** 轻量 Markdown，发 Jira 时用 textToAdf 转换 */
+  text: string;
+  /** 草稿消息在 Slack 的位置 */
+  channel: string;
+  ts: string;
+  sentAt?: string;
+  commentUrl?: string;
 }
 
 export interface State {
