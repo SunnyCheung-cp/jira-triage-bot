@@ -1,0 +1,56 @@
+/** Jira Cloud REST v3 中我们用到的那部分字段 */
+
+export interface JiraUser {
+  accountId: string;
+  displayName: string;
+}
+
+/** Atlassian Document Format 节点（描述、评论正文） */
+export interface AdfNode {
+  type: string;
+  text?: string;
+  content?: AdfNode[];
+  attrs?: Record<string, unknown>;
+}
+
+export interface JiraComment {
+  id: string;
+  author?: JiraUser;
+  body?: AdfNode | string;
+  created: string;
+  updated: string;
+}
+
+export interface JiraIssueFields {
+  summary: string;
+  updated: string;
+  created: string;
+  status?: { name: string; statusCategory?: { key: string } };
+  priority?: { name: string };
+  issuetype?: { name: string };
+  assignee?: JiraUser | null;
+  reporter?: JiraUser | null;
+  creator?: JiraUser | null;
+  description?: AdfNode | string | null;
+  comment?: { comments: JiraComment[]; total: number };
+}
+
+export interface JiraIssue {
+  id: string;
+  key: string;
+  fields: JiraIssueFields;
+}
+
+export interface JiraChangelogItem {
+  field: string;
+  fieldId?: string;
+  fromString?: string | null;
+  toString?: string | null;
+}
+
+export interface JiraChangelogEntry {
+  id: string;
+  author?: JiraUser;
+  created: string;
+  items: JiraChangelogItem[];
+}

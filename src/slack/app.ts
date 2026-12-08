@@ -3,7 +3,15 @@ import type { KnownBlock } from '@slack/types';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import { DECISION_LABEL, type Decision, type TriageSummary } from '../types.js';
-import { ACTION_IDS, fallbackText, triageBlocks, withDecisionMade, type ActionValue } from './blocks.js';
+import {
+  ACTION_IDS,
+  changeNoticeBlocks,
+  fallbackText,
+  triageBlocks,
+  withDecisionMade,
+  type ActionValue,
+  type ChangeNotice,
+} from './blocks.js';
 
 export const slackApp = new App({
   token: config.SLACK_BOT_TOKEN,
@@ -51,6 +59,18 @@ async function ownerDm(): Promise<string> {
 
 export async function sendText(text: string): Promise<void> {
   await slackApp.client.chat.postMessage({ channel: await ownerDm(), text });
+}
+
+export async function sendChangeNotice(n: ChangeNotice): Promise<{ channel: string; ts: string }> {
+  const channel = await ownerDm();
+  const res = await slackApp.client.chat.postMessage({
+    channel,
+    text: `🔔 ${n.issueKey} 有更新：${n.title}`,
+    blocks: changeNoticeBlocks(n),
+    unfurl_links: false,
+  });
+  if (!res.ts) throw new Error('发送更新提醒失败：没有返回 ts');
+  return { channel, ts: res.ts };
 }
 
 /** 发送一张分诊卡片，返回消息位置，方便后续在线程里更新进度 */
@@ -119,9 +139,31 @@ function registerDecisionAction(decision: Decision): void {
 
 (Object.keys(ACTION_IDS) as Decision[]).forEach(registerDecisionAction);
 
-// 私信里发 "ping" 测试机器人是否在线；其他指令在后续里程碑加入
-slackApp.message(/^ping$/i, async ({ message, say }) => {
-  if ('user' in message && message.user === config.SLACK_OWNER_USER_ID) {
-    await say('pong 🏓 机器人在线');
+// ---- 私信指令（只响应 owner）----
+type CommandHandler = (args: string) => Promise<string>;
+const commands: { pattern: RegExp; handler: CommandHandler; usage: string }[] = [];
+
+/** 注册一个私信指令；handler 返回要回复的文字，usage 显示在帮助里 */
+export function onCommand(pattern: RegExp, usage: string, handler: CommandHandler): void {
+  commands.push({ pattern, handler, usage });
+}
+
+onCommand(/^ping$/i, '`ping` 测试是否在线', async () => 'pong 🏓 机器人在线');
+
+slackApp.message(async ({ message, say }) => {
+  if (!('user' in message) || message.user !== config.SLACK_OWNER_USER_ID) return;
+  if (!('text' in message) || !message.text) return;
+  const text = message.text.trim();
+  for (const { pattern, handler } of commands) {
+    const m = pattern.exec(text);
+    if (!m) continue;
+    try {
+      await say(await handler(m[1]?.trim() ?? ''));
+    } catch (err) {
+      logger.error({ err, text }, '处理私信指令出错');
+      await say(`❌ 出错了：${String(err)}`);
+    }
+    return;
   }
+  await say(`没看懂这条指令。可用指令：\n${commands.map((c) => `• ${c.usage}`).join('\n')}`);
 });

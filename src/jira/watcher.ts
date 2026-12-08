@@ -1,0 +1,195 @@
+import { logger } from '../logger.js';
+import { SerialQueue } from '../queue.js';
+import type { Store } from '../store.js';
+import { detectChanges, type IssueChange } from './changes.js';
+import type { JiraClient } from './client.js';
+import type { JiraIssue } from './types.js';
+
+export interface IssueChangedEvent {
+  issue: JiraIssue;
+  url: string;
+  changes: IssueChange[];
+  source: 'poll' | 'webhook' | 'manual';
+}
+
+export interface WatcherOptions {
+  jira: JiraClient;
+  store: Store;
+  /** 监控范围，默认：分配给我、未完成 */
+  scopeJql: string;
+  ignoreOwn: boolean;
+  /** 有有效变化时调用（M2：发提醒；M3 起：跑分析） */
+  onChange: (e: IssueChangedEvent) => Promise<void>;
+  /** 给 owner 发一条普通消息（基线完成、连续失败等） */
+  notify: (text: string) => Promise<void>;
+  now?: () => Date;
+}
+
+export interface PollSummary {
+  mode: 'baseline' | 'incremental';
+  scanned: number;
+  changed: number;
+  skipped: number;
+}
+
+/** 补抓窗口上限：Mac 关机太久也最多回看 7 天 */
+const MAX_LOOKBACK_MIN = 7 * 24 * 60;
+/** 连续失败多少次才私信提醒，避免网络抖动刷屏 */
+const FAILURE_ALERT_THRESHOLD = 3;
+
+export class JiraWatcher {
+  private readonly queue = new SerialQueue();
+  private timer?: NodeJS.Timeout;
+  private consecutiveFailures = 0;
+  private readonly now: () => Date;
+
+  constructor(private readonly opts: WatcherOptions) {
+    this.now = opts.now ?? (() => new Date());
+  }
+
+  /** 启动：先立即跑一次（同时完成启动补抓），之后按间隔轮询 */
+  start(intervalMinutes: number): void {
+    this.triggerPoll('startup');
+    this.timer = setInterval(() => this.triggerPoll('interval'), intervalMinutes * 60_000);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  /** 排队执行一次轮询；已在排队则忽略 */
+  triggerPoll(reason: string): boolean {
+    return this.queue.enqueue('poll', async () => {
+      try {
+        const summary = await this.pollOnce();
+        logger.info({ reason, ...summary }, '轮询完成');
+        this.consecutiveFailures = 0;
+      } catch (err) {
+        this.consecutiveFailures++;
+        logger.error({ err, reason, failures: this.consecutiveFailures }, '轮询失败');
+        if (this.consecutiveFailures === FAILURE_ALERT_THRESHOLD) {
+          await this.opts.notify(`⚠️ 连续 ${FAILURE_ALERT_THRESHOLD} 次轮询 Jira 失败：${String(err)}`).catch(() => {});
+        }
+      }
+    });
+  }
+
+  /** webhook / 手动指定某个任务时用 */
+  triggerIssue(key: string, source: IssueChangedEvent['source']): boolean {
+    return this.queue.enqueue(`issue:${key}`, async () => {
+      const inScope = await this.opts.jira.search(`(${this.opts.scopeJql}) AND key = "${key}"`, 1);
+      const issue = inScope[0];
+      if (!issue) {
+        logger.info({ key }, '任务不在监控范围内（不是我的或已完成），跳过');
+        return;
+      }
+      const fallback = this.opts.store.get().lastPollAt ?? issue.fields.updated;
+      await this.processIssue(issue, fallback, source);
+    });
+  }
+
+  idle(): Promise<void> {
+    return this.queue.idle();
+  }
+
+  async pollOnce(): Promise<PollSummary> {
+    const { jira, store, scopeJql } = this.opts;
+    const startedAt = this.now();
+
+    let myAccountId = store.get().myAccountId;
+    if (!myAccountId) {
+      const me = await jira.myself();
+      myAccountId = me.accountId;
+      store.update((s) => {
+        s.myAccountId = me.accountId;
+      });
+      logger.info({ accountId: me.accountId, name: me.displayName }, '已识别 Jira 账号');
+    }
+
+    const lastPollAt = store.get().lastPollAt;
+
+    // 首次运行：只记录基线，不逐个提醒，避免一次性刷屏
+    if (!lastPollAt) {
+      const issues = await jira.search(`(${scopeJql}) ORDER BY updated DESC`);
+      store.update((s) => {
+        for (const i of issues) {
+          s.issues[i.key] = { updated: i.fields.updated, summary: i.fields.summary, decision: 'pending' };
+        }
+        s.lastPollAt = startedAt.toISOString();
+      });
+      await this.opts.notify(
+        `📋 首次运行：已记录 ${issues.length} 个进行中的任务作为基线，之后只提醒它们的新变化和新分配给你的任务。`,
+      );
+      return { mode: 'baseline', scanned: issues.length, changed: 0, skipped: issues.length };
+    }
+
+    const minutes = Math.min(
+      MAX_LOOKBACK_MIN,
+      Math.ceil((startedAt.getTime() - Date.parse(lastPollAt)) / 60_000) + 2, // 多回看 2 分钟防边界遗漏
+    );
+    const issues = await jira.search(`(${scopeJql}) AND updated >= -${minutes}m ORDER BY updated ASC`);
+
+    let changed = 0;
+    let skipped = 0;
+    for (const issue of issues) {
+      const notified = await this.processIssue(issue, lastPollAt, 'poll');
+      if (notified) changed++;
+      else skipped++;
+    }
+
+    // 用"开始时间"推进游标，轮询期间发生的更新下次还会被扫到
+    store.update((s) => {
+      s.lastPollAt = startedAt.toISOString();
+    });
+    return { mode: 'incremental', scanned: issues.length, changed, skipped };
+  }
+
+  /** @returns 是否触发了 onChange */
+  private async processIssue(
+    basic: JiraIssue,
+    fallbackSince: string,
+    source: IssueChangedEvent['source'],
+  ): Promise<boolean> {
+    const { jira, store } = this.opts;
+    const record = store.get().issues[basic.key];
+    if (record?.updated === basic.fields.updated) return false;
+
+    const [issue, changelog] = await Promise.all([jira.getIssue(basic.key), jira.getChangelog(basic.key)]);
+    const result = detectChanges({
+      issue,
+      changelog,
+      lastSeenUpdated: record?.updated,
+      fallbackSince,
+      myAccountId: store.get().myAccountId ?? '',
+      ignoreOwn: this.opts.ignoreOwn,
+    });
+
+    const notify = result.meaningful.length > 0;
+    logger.info(
+      {
+        key: issue.key,
+        meaningful: result.meaningful.length,
+        ignoredOwn: result.ignoredOwn,
+        ignoredMinor: result.ignoredMinor,
+      },
+      notify ? '检测到有效变化' : '只有自己的改动或小字段变化，跳过',
+    );
+
+    if (notify) {
+      await this.opts.onChange({ issue, url: jira.issueUrl(issue.key), changes: result.meaningful, source });
+    }
+
+    // onChange 成功后才记录，失败的话下次轮询会重试
+    store.update((s) => {
+      const prev = s.issues[issue.key];
+      s.issues[issue.key] = {
+        ...prev,
+        updated: issue.fields.updated,
+        summary: issue.fields.summary,
+        ...(notify ? { lastNotifiedAt: this.now().toISOString(), decision: 'pending' as const } : {}),
+      };
+    });
+    return notify;
+  }
+}

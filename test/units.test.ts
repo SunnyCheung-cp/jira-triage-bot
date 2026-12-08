@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { adfToText } from '../src/jira/adf.js';
+import { jiraTime, summarizeTrigger } from '../src/jira/changes.js';
+import { startWebhookServer } from '../src/jira/webhook.js';
+
+describe('adfToText', () => {
+  it('段落、列表、换行、提及', () => {
+    const text = adfToText({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: '步骤：' }, { type: 'hardBreak' }, { type: 'text', text: '打开页面' }] },
+        {
+          type: 'bulletList',
+          content: [
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'iOS' }] }] },
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { text: '@Alice' } }] }] },
+          ],
+        },
+      ],
+    });
+    assert.equal(text, '步骤：\n打开页面\n• iOS\n\n• @Alice');
+  });
+
+  it('字符串和空值', () => {
+    assert.equal(adfToText('plain'), 'plain');
+    assert.equal(adfToText(null), '');
+  });
+});
+
+describe('jiraTime', () => {
+  it('解析 +0800 时区', () => {
+    assert.equal(jiraTime('2026-12-08T10:00:00.000+0800'), Date.parse('2026-12-08T02:00:00Z'));
+  });
+});
+
+describe('summarizeTrigger', () => {
+  it('合并同类变化', () => {
+    assert.equal(
+      summarizeTrigger([
+        { kind: 'comment', at: '', detail: '新评论：a' },
+        { kind: 'field', field: 'priority', at: '', detail: '优先级：High → Highest' },
+        { kind: 'comment', at: '', detail: '新评论：b' },
+      ]),
+      '新评论、优先级',
+    );
+  });
+});
+
+describe('webhook server', () => {
+  it('校验密钥和任务号', async () => {
+    const received: string[] = [];
+    const server = startWebhookServer({ port: 0, secret: 's'.repeat(32), onIssue: (k) => received.push(k) });
+    await new Promise((r) => server.once('listening', r));
+    const { port } = server.address() as { port: number };
+    const post = (headers: Record<string, string>, body: string) =>
+      fetch(`http://127.0.0.1:${port}/jira/webhook`, { method: 'POST', headers, body }).then((r) => r.status);
+
+    try {
+      assert.equal(await post({}, '{"issueKey":"B2C-1"}'), 401);
+      assert.equal(await post({ 'X-Triage-Secret': 'wrong' }, '{"issueKey":"B2C-1"}'), 401);
+      assert.equal(await post({ 'X-Triage-Secret': 's'.repeat(32) }, 'not json'), 400);
+      assert.equal(await post({ 'X-Triage-Secret': 's'.repeat(32) }, '{"issueKey":"B2C-1\\" OR 1=1"}'), 400);
+      assert.equal(await post({ 'X-Triage-Secret': 's'.repeat(32) }, '{"issueKey":"B2C-1"}'), 202);
+      assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
+      assert.deepEqual(received, ['B2C-1']);
+    } finally {
+      server.close();
+    }
+  });
+});

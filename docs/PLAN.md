@@ -1,7 +1,8 @@
 # Jira 分诊 Slack 机器人：架构与开发计划
 
 > 状态：草案，待确认后再动手写代码
-> 已定的前提：跑在我的 Mac 上 · Jira Webhook 实时触发 · 只给我自己用 · 模型走公司 AWS Bedrock
+> 已定的前提：跑在我的 Mac 上 · 只给我自己用 · 模型走公司 AWS Bedrock
+> 2026-12-08 变更：没有 B2C 项目管理员权限、建不了 Automation 规则 → **先用每 5 分钟轮询**，webhook 代码保留（`TRIGGER_MODE=webhook`）；状态存储用 JSON 文件代替 SQLite（单用户、零依赖）
 
 ## 1. 要做成什么样
 
@@ -71,8 +72,8 @@ Jira Cloud ──(Automation: Send web request)──▶ ngrok 固定域名 ─�
 | # | 内容 | 验收标准 |
 |---|---|---|
 | M0 | 准备工作（需要你来做，见第 5 节） | 所有凭证拿到，填进 `.env` |
-| M1 | 项目骨架 + Slack 私信 + 按钮往返 | 我点按钮后，机器人在线程里回复 |
-| M2 | Webhook 接收 + 校验 + Jira REST + 去重 + 启动补抓 | 在 Jira 改一个任务，几秒内本地日志能看到 |
+| M1 ✅（代码完成，待 Slack 审批后实测） | 项目骨架 + Slack 私信 + 按钮往返 | 我点按钮后，机器人在线程里回复 |
+| M2 ✅ | 轮询（预留 webhook）+ Jira REST + 有效变化判断 + 去重 + 启动补抓 | 别人评论你的任务，5 分钟内收到提醒；自己的改动不提醒 |
 | M3 | 分析 Agent（只读）+ Slack 报告 | 拿一个真实任务跑出报告，并且引用了具体的文件和行号 |
 | M4 | 修复流程 + 危险命令拦截 + 回贴 diff | 在测试分支上改通一个小 bug；`git push` 确认被拦截 |
 | M5 | 10:00 汇总 + launchd 常驻 + 停用旧的定时任务 `jira-triage-daily` | 重启 Mac 后机器人自动在线 |

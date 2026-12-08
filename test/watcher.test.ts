@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, it } from 'node:test';
+import { JiraClient } from '../src/jira/client.js';
+import { JiraWatcher, type IssueChangedEvent } from '../src/jira/watcher.js';
+import { Store } from '../src/store.js';
+import { ALICE, FakeJira, ME } from './fakeJira.js';
+
+describe('JiraWatcher', () => {
+  let fake: FakeJira;
+  let store: Store;
+  let stateFile: string;
+  let events: IssueChangedEvent[];
+  let notices: string[];
+  let failNext: boolean;
+  let watcher: JiraWatcher;
+
+  beforeEach(() => {
+    fake = new FakeJira();
+    stateFile = join(mkdtempSync(join(tmpdir(), 'triage-')), 'state.json');
+    store = new Store(stateFile);
+    events = [];
+    notices = [];
+    failNext = false;
+    watcher = new JiraWatcher({
+      jira: new JiraClient({ baseUrl: 'https://askmo.atlassian.net', email: 'x', apiToken: 'y', fetchImpl: fake.fetch }),
+      store,
+      scopeJql: 'assignee = currentUser() AND statusCategory != Done',
+      ignoreOwn: true,
+      now: () => fake.now,
+      notify: async (t) => {
+        notices.push(t);
+      },
+      onChange: async (e) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error('slack down');
+        }
+        events.push(e);
+      },
+    });
+    fake.addIssue('B2C-1');
+    fake.addIssue('B2C-2');
+  });
+
+  it('首次运行只记录基线，不逐个提醒', async () => {
+    const r = await watcher.pollOnce();
+    assert.equal(r.mode, 'baseline');
+    assert.equal(r.scanned, 2);
+    assert.equal(events.length, 0);
+    assert.match(notices[0]!, /已记录 2 个/);
+    assert.equal(store.get().myAccountId, ME.accountId);
+    // 状态写到了磁盘
+    assert.ok(JSON.parse(readFileSync(stateFile, 'utf8')).issues['B2C-1']);
+  });
+
+  it('别人的新评论会提醒；再轮询一次不重复提醒', async () => {
+    await watcher.pollOnce();
+    fake.advance(5);
+    fake.comment('B2C-1', ALICE, '在 iOS Safari 上复现了');
+    const r = await watcher.pollOnce();
+    assert.equal(r.changed, 1);
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.issue.key, 'B2C-1');
+    assert.equal(events[0]!.url, 'https://askmo.atlassian.net/browse/B2C-1');
+    assert.equal(events[0]!.changes[0]!.kind, 'comment');
+    assert.match(events[0]!.changes[0]!.detail, /新评论：在 iOS Safari 上复现了/);
+
+    fake.advance(5);
+    await watcher.pollOnce();
+    assert.equal(events.length, 1, '没有新变化不应重复提醒');
+  });
+
+  it('自己的评论不提醒，但会更新记录', async () => {
+    await watcher.pollOnce();
+    fake.advance(5);
+    fake.comment('B2C-1', ME, '我来看看');
+    await watcher.pollOnce();
+    assert.equal(events.length, 0);
+    assert.equal(store.get().issues['B2C-1']!.updated, fake.issues.get('B2C-1')!.issue.fields.updated);
+  });
+
+  it('只改 Sprint 这类小字段不提醒', async () => {
+    await watcher.pollOnce();
+    fake.advance(5);
+    fake.change('B2C-2', ALICE, 'Sprint', 'Sprint 10', 'Sprint 11');
+    await watcher.pollOnce();
+    assert.equal(events.length, 0);
+  });
+
+  it('别人改优先级会提醒，并写清楚前后值', async () => {
+    await watcher.pollOnce();
+    fake.advance(5);
+    fake.change('B2C-2', ALICE, 'priority', 'High', 'Highest');
+    await watcher.pollOnce();
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.changes[0]!.detail, '优先级：High → Highest');
+    assert.equal(events[0]!.changes[0]!.by, 'Alice');
+  });
+
+  it('别人新分配给我的任务会提醒', async () => {
+    await watcher.pollOnce();
+    fake.addIssue('B2C-3', { assignee: ALICE });
+    fake.advance(30);
+    fake.assignToMe('B2C-3', ALICE);
+    await watcher.pollOnce();
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.changes[0]!.kind, 'new_to_me');
+    assert.equal(events[0]!.changes[0]!.detail, '任务分配给了你');
+  });
+
+  it('自己新建并分给自己的任务不提醒', async () => {
+    await watcher.pollOnce();
+    fake.advance(1);
+    fake.addIssue('B2C-4', { creator: ME });
+    fake.advance(5);
+    await watcher.pollOnce();
+    assert.equal(events.length, 0);
+  });
+
+  it('发 Slack 失败时不记录，下次轮询会重试', async () => {
+    await watcher.pollOnce();
+    fake.advance(5);
+    fake.comment('B2C-1', ALICE, 'ping');
+    failNext = true;
+    await assert.rejects(watcher.pollOnce(), /slack down/);
+    assert.equal(events.length, 0);
+
+    fake.advance(5);
+    await watcher.pollOnce();
+    assert.equal(events.length, 1, '重试时应补发');
+  });
+
+  it('Mac 关机很久后启动会补抓（回看窗口覆盖离线时间）', async () => {
+    await watcher.pollOnce();
+    fake.advance(60 * 10); // 离线 10 小时
+    fake.comment('B2C-2', ALICE, '还在吗');
+    fake.advance(60 * 5);
+    await watcher.pollOnce();
+    assert.equal(events.length, 1);
+  });
+
+  it('triggerIssue（webhook/手动）只处理范围内的任务', async () => {
+    await watcher.pollOnce();
+    fake.advance(2);
+    fake.comment('B2C-1', ALICE, 'webhook 来的');
+    fake.addIssue('OTHER-1', { assignee: ALICE });
+    watcher.triggerIssue('B2C-1', 'webhook');
+    watcher.triggerIssue('OTHER-1', 'webhook');
+    await watcher.idle();
+    assert.deepEqual(
+      events.map((e) => [e.issue.key, e.source]),
+      [['B2C-1', 'webhook']],
+    );
+  });
+});

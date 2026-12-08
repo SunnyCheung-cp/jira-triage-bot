@@ -1,15 +1,16 @@
 # 在 https://api.slack.com/apps → Create New App → From a manifest 粘贴本文件
 display_information:
-  name: Jira 分诊助手
-  description: Jira 更新后自动分析原因/方案/影响，在私信里等你决定修复、暂缓或关闭
-  background_color: "#1f2937"
+  name: Sunny-Sherlock
+  description: Investigates Jira updates, finds the root cause, and asks you to fix, defer or close.
+  long_description: Sunny-Sherlock watches your Jira tickets. When one is created or updated, it reads the ticket and traces the related code to explain the root cause, a fix plan and its impact. It then sends you a DM with three buttons - Fix, Defer or Close. Choose Fix and it creates a branch in your local repo, makes the smallest correct change, runs typecheck and lint, and replies with the diff. It never pushes code or changes Jira on its own.
+  background_color: "#1f2a44"
 features:
   app_home:
     home_tab_enabled: false
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
   bot_user:
-    display_name: jira-triage
+    display_name: sunny-sherlock
     always_online: false
 oauth_config:
   scopes:

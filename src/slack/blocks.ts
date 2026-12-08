@@ -124,3 +124,29 @@ export function withDecisionMade(
 export function fallbackText(s: TriageSummary): string {
   return `[${s.issueKey}] ${s.title} — ${RECOMMENDATION_LABEL[s.recommendation]}`;
 }
+
+export interface ChangeNotice {
+  issueKey: string;
+  title: string;
+  url: string;
+  issueType?: string;
+  priority?: string;
+  status?: string;
+  changes: { by?: string; detail: string }[];
+}
+
+/** M2 临时提醒：检测到有效变化。M3 起换成完整分析卡片 */
+export function changeNoticeBlocks(n: ChangeNotice): KnownBlock[] {
+  const meta = [n.issueType, n.priority, n.status].filter(Boolean).join(' · ');
+  const lines = n.changes.slice(0, 10).map((c) => `• ${c.by ? `*${c.by}* ` : ''}${c.detail}`);
+  if (n.changes.length > 10) lines.push(`…还有 ${n.changes.length - 10} 项`);
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`🔔 *<${n.url}|${n.issueKey}>* ${n.title}`) } },
+    ...(meta ? [{ type: 'context' as const, elements: [{ type: 'mrkdwn' as const, text: meta }] }] : []),
+    { type: 'section', text: { type: 'mrkdwn', text: clip(lines.join('\n')) } },
+    {
+      type: 'context',
+      elements: [{ type: 'mrkdwn', text: '_AI 分析（原因 / 方案 / 影响 + 决定按钮）将在 M3 接入_' }],
+    },
+  ];
+}
