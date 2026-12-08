@@ -45,6 +45,8 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - Every tool path goes through `Workspace.resolve()` (realpath + root check + secret-file deny list).
   Tools never spawn a shell: `execFile` with an args array only. New tools or git args need a test in
   `test/agent.test.ts` proving the unsafe variant is rejected.
+- `undici` is pinned to `^7` on purpose: Bolt accepts 7 or 8, but undici 8 needs Node ≥ 22.19 and
+  crashes on older Node (`createZstdDecompress` undefined). Don't bump it without checking Node.
 - Import Block Kit types from `@slack/types` (Bolt does not re-export `KnownBlock`).
 - Only `SLACK_OWNER_USER_ID` may trigger actions; non-owners get an ephemeral refusal.
 - Secrets live only in `.env` (git-ignored); add every new variable to `.env.example` and `config.ts`.
