@@ -18,8 +18,8 @@ export interface SummaryOptions {
   /** 标题里的时间，如 12:00 */
   label: string;
   issueUrl: (key: string) => string;
-  /** 「等你决定」里这个任务还没选过时返回 true（选过的不再列） */
-  isOpen?: (key: string) => boolean;
+  /** 「等你决定」里这条还没处理时返回 true（选过的不再列） */
+  isOpen?: (e: AutopilotLogEntry) => boolean;
 }
 
 export function renderSummary(log: AutopilotLogEntry[], o: SummaryOptions): string {
@@ -27,7 +27,7 @@ export function renderSummary(log: AutopilotLogEntry[], o: SummaryOptions): stri
   const recent = log.filter((e) => Date.parse(e.at) >= since);
   const lines = [`🤖 *${o.label} 总结*`];
   for (const g of GROUPS) {
-    const items = recent.filter((e) => e.kind === g.kind && (g.kind !== 'ask' || (o.isOpen?.(e.key) ?? true)));
+    const items = recent.filter((e) => e.kind === g.kind && (g.kind !== 'ask' || (o.isOpen?.(e) ?? true)));
     if (!items.length) continue;
     lines.push('', `*${g.title}（${items.length}）*`);
     for (const e of items.slice(0, MAX_PER_GROUP)) {
@@ -51,7 +51,7 @@ export interface SummaryJobOptions {
   store: Store;
   send: (text: string) => Promise<void>;
   issueUrl: (key: string) => string;
-  isOpen?: (key: string) => boolean;
+  isOpen?: (e: AutopilotLogEntry) => boolean;
   now?: () => Date;
 }
 

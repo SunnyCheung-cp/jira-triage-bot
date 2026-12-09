@@ -1,7 +1,7 @@
 import { App, LogLevel, type BlockAction, type ButtonAction, type webApi } from '@slack/bolt';
 import type { KnownBlock } from '@slack/types';
 import type { SlackDraft } from '../store.js';
-import { mentionsUser } from './channel.js';
+import { mentionsUser, routeMessage, type IncomingMessage } from './channel.js';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import { DECISION_LABEL, type Decision, type TriageSummary } from '../types.js';
@@ -485,12 +485,11 @@ slackApp.event('app_mention', async ({ event }) => {
   }
 });
 
-/** 频道里的普通消息：只关心别人 @ 了你（@ 机器人的走 app_mention） */
+/** 频道里的普通消息：只关心别人 @ 了你（@ 机器人的走 app_mention）；调用前已经过 routeMessage */
 async function handleChannelMessage(message: Record<string, unknown>): Promise<void> {
-  const user = message.user as string | undefined;
+  const user = message.user as string;
   const text = message.text as string | undefined;
-  if (!user || !text || message.bot_id || message.subtype) return;
-  if (user === config.SLACK_OWNER_USER_ID || !mentionsUser(text, config.SLACK_OWNER_USER_ID)) return;
+  if (!text || !mentionsUser(text, config.SLACK_OWNER_USER_ID)) return;
   const ts = message.ts as string;
   const m: ChannelMessage = { channel: message.channel as string, ts, threadTs: (message.thread_ts as string | undefined) ?? ts, user, text };
   try {
@@ -509,11 +508,14 @@ export async function displayName(userId: string): Promise<string> {
     return `<@${userId}>`;
   }
 }
-export async function channelName(channel: string): Promise<string> {
+/** 频道名，以及是不是和别的公司共享的频道（Slack Connect） */
+export async function channelInfo(channel: string): Promise<{ name: string; extShared: boolean }> {
   try {
-    return (await slackApp.client.conversations.info({ channel })).channel?.name ?? channel;
+    const c = (await slackApp.client.conversations.info({ channel })).channel;
+    return { name: c?.name ?? channel, extShared: Boolean(c?.is_ext_shared || c?.is_shared) };
   } catch {
-    return channel;
+    // 查不到就当共享频道处理：宁可不回答
+    return { name: channel, extShared: true };
   }
 }
 export async function permalink(channel: string, ts: string): Promise<string | undefined> {
@@ -598,13 +600,13 @@ slackApp.view(SLACK_DRAFT_EDIT_VIEW, async ({ ack, body, view }) => {
 });
 
 slackApp.message(async ({ message, say }) => {
-  // 频道里的消息只用来发现"别人 @ 了你"；指令和对话只在你和机器人的私信里
-  const channelType = (message as { channel_type?: string }).channel_type;
-  if (channelType && channelType !== 'im') {
+  // 频道里的消息只用来发现"别人 @ 了你"；指令和对话只在你和机器人的私信里；拿不准的忽略
+  const route = routeMessage(message as unknown as IncomingMessage, config.SLACK_OWNER_USER_ID);
+  if (route === 'channel') {
     await handleChannelMessage(message as unknown as Record<string, unknown>);
     return;
   }
-  if (!('user' in message) || message.user !== config.SLACK_OWNER_USER_ID) return;
+  if (route !== 'dm' || !('user' in message)) return;
   if (!('text' in message) || !message.text) return;
   const threadTs = 'thread_ts' in message ? (message.thread_ts as string | undefined) : undefined;
   if (threadTs) activity({ threadTs });

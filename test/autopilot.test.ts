@@ -128,6 +128,16 @@ describe('autopilot summary', () => {
     assert.doesNotMatch(text, /B2C-0/);
   });
 
+  it('频道里 @ 你、还没处理的草稿也算等你决定', () => {
+    const text = renderSummary([{ at: '2026-12-09T03:00:00.000Z', key: '#ct-release', title: 'Vishal @ 了你', kind: 'ask', text: '开 release 分支', ref: 'C1:1.1' }], {
+      since: '2026-12-09T00:00:00.000Z',
+      label: '12:00',
+      issueUrl: (k) => k,
+      isOpen: (e) => e.ref === 'C1:1.1',
+    });
+    assert.match(text, /等你决定（1）[\s\S]*#ct-release/);
+  });
+
   it('等你决定只列还没选的；全空时一句话', () => {
     const t = renderSummary([], { since: '2026-12-09T00:00:00.000Z', label: '18:00', issueUrl: (k) => k });
     assert.match(t, /这段时间没有新动静/);

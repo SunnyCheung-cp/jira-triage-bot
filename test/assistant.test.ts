@@ -84,6 +84,24 @@ describe('createAssistant', () => {
     assert.match(t.llm.requests[0]!.system, /不替 Sunny 表态/);
   });
 
+  it('回答同事时只能查 B2C 的 Jira 和看板，读不到本地记录和文件', async () => {
+    const t = setup([
+      [use('read_file', { path: 'state.json' })],
+      [use('jira_issue', { key: 'OPS-1' })],
+      [use('jira_search', { jql: 'project = OPS ORDER BY created' })],
+      [use('submit_answer', { answer: 'ok' })],
+    ]);
+    await t.assistant.ask({ question: 'q', history: [{ role: 'user', text: '<@UX> earlier' }], issueKeys: [], mode: 'colleague' });
+    const names = t.llm.requests[0]!.tools.map((x) => x.name).sort();
+    assert.deepEqual(names, ['jira_issue', 'jira_search', 'release_board', 'submit_answer']);
+    assert.match(JSON.stringify(t.llm.requests[1]!.messages.at(-1)), /未知工具/);
+    assert.match(JSON.stringify(t.llm.requests[2]!.messages.at(-1)), /只能查 B2C/);
+    const prompt = JSON.stringify(t.llm.requests[0]!.messages[0]);
+    assert.doesNotMatch(prompt, /Sunny 现在问|Sunny：/, '同事的消息不能标成 Sunny');
+    assert.match(prompt, /同事/);
+    assert.doesNotMatch(t.llm.requests[0]!.system, /jira-reply|修复代码/);
+  });
+
   it('动作格式不对会被拒绝', async () => {
     const t = setup([
       [use('submit_answer', { answer: 'x', actions: [{ type: 'delete', issueKey: 'B2C-1' }] })],

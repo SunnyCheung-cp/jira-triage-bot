@@ -35,7 +35,7 @@ import { fixConfirmBlocks, transitionConfirmBlocks } from './slack/blocks.js';
 import {
   type MessageRef,
   onCommand,
-  channelName,
+  channelInfo,
   channelThread,
   displayName,
   onAssistantFix,
@@ -67,7 +67,10 @@ import {
   updateText,
 } from './slack/app.js';
 import { patchIssue, recordUsage, Store, type AutopilotLogEntry, type SlackDraft, type UsageKind } from './store.js';
-import { answersInThread, MAX_BOT_ANSWERS_PER_THREAD, stripMentions, threadKey } from './slack/channel.js';
+import { answersInThread, MAX_BOT_ANSWERS_PER_THREAD, neutralizeBroadcasts, stripMentions, threadKey } from './slack/channel.js';
+
+/** 同事 @ 机器人每天最多回答这么多次（任何人都能 @，别让他们用光你的预算） */
+const MAX_COLLEAGUE_ANSWERS_PER_DAY = 30;
 import type { Usage } from './llm/types.js';
 import type { Decision } from './types.js';
 import { createAnalyzer } from './triage/analyze.js';
@@ -398,8 +401,8 @@ const judge = llm
 
 const autopilotOn = () => config.AUTOPILOT && !store.get().autopilot?.paused;
 const issueTitle = (key: string) => store.get().issues[key]?.summary ?? key;
-const log = (key: string, title: string, kind: AutopilotLogEntry['kind'], text: string, url?: string) =>
-  appendLog(store, { at: new Date().toISOString(), key, title, kind, text, ...(url ? { url } : {}) });
+const log = (key: string, title: string, kind: AutopilotLogEntry['kind'], text: string, url?: string, ref?: string) =>
+  appendLog(store, { at: new Date().toISOString(), key, title, kind, text, ...(url ? { url } : {}), ...(ref ? { ref } : {}) });
 
 /** 规则不让自动做时，给决策卡补上默认选项 */
 function askOptions(plan: JudgePlan, wanted: JudgePlan['kind']): JudgeOption[] {
@@ -763,8 +766,13 @@ const summaryJob = createSummaryJob({
     await sendText(text);
   },
   issueUrl: (k) => jira?.issueUrl(k) ?? k,
-  isOpen: (k) => {
-    const p = store.get().issues[k]?.pendingDecision;
+  isOpen: (e) => {
+    // 频道草稿：还没发、没忽略就算在等你
+    if (e.ref) {
+      const d = store.get().slackDrafts?.[e.ref];
+      return Boolean(d && !d.sentAt && !d.ignoredAt);
+    }
+    const p = store.get().issues[e.key]?.pendingDecision;
     return Boolean(p && !p.doneAt);
   },
 });
@@ -846,39 +854,48 @@ if (assistant) {
 // ---- 频道：别人 @ 你 → 私信草稿；别人 @ 机器人 → 线程里回答 ----
 if (assistant) {
   onOwnerMentioned(async (m) => {
-    if (budget.blockedReason()) return;
-    const [from, chName, link, history] = await Promise.all([
+    const id = threadKey(m.channel, m.ts);
+    // 同一个事件重发 / 重启后重放：不重复发卡片
+    if (store.get().slackDrafts?.[id]) return;
+    const [from, info, link, history] = await Promise.all([
       displayName(m.user),
-      channelName(m.channel),
+      channelInfo(m.channel),
       permalink(m.channel, m.ts),
       m.threadTs !== m.ts ? channelThread(m.channel, m.threadTs, m.ts) : Promise.resolve([]),
     ]);
     const text = stripMentions(m.text);
-    const keys = [...new Set([...history.map((h) => h.text), text].join('\n').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? [])];
-    const r = await assistant.ask({ question: `${from} 在 #${chName} 说（@ 了 Sunny）：${text}`, history, issueKeys: keys, mode: 'draft' });
-    const id = threadKey(m.channel, m.ts);
-    const draft: SlackDraft = {
-      id,
-      channel: m.channel,
-      channelName: chName,
-      threadTs: m.threadTs,
-      from,
-      original: text,
-      understanding: r.answer,
-      text: r.slackReply ?? '',
-      ...(link ? { permalink: link } : {}),
-    };
+    const draft: SlackDraft = { id, channel: m.channel, channelName: info.name, threadTs: m.threadTs, from, original: text, understanding: '', text: '', ...(link ? { permalink: link } : {}) };
+    // 先占位，防止并发的重复事件
+    store.update((s) => {
+      (s.slackDrafts ??= {})[id] = draft;
+    });
+    let actions: Awaited<ReturnType<typeof assistant.ask>>['actions'] = [];
+    const blocked = budget.blockedReason();
+    if (blocked) {
+      draft.understanding = `（${blocked}，没有生成草稿，可以点「编辑」自己写）`;
+    } else {
+      try {
+        const keys = [...new Set([...history.map((h) => h.text), text].join('\n').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? [])];
+        const r = await assistant.ask({ question: `${from} 在 #${info.name} 说（@ 了 Sunny）：${text}`, history, issueKeys: keys, mode: 'draft' });
+        draft.understanding = r.answer;
+        draft.text = r.slackReply ?? '';
+        actions = r.actions;
+      } catch (err) {
+        logger.error({ err, id }, '起草频道回复失败');
+        draft.understanding = `（AI 没能生成草稿：${String(err).slice(0, 120)}。可以点「编辑」自己写）`;
+      }
+    }
+    // AI 出错或预算用完也要让你知道有人 @ 你：照样发卡片
     const card = await postSlackDraft(draft);
     store.update((s) => {
       (s.slackDrafts ??= {})[id] = { ...draft, card };
-      // 只留最近 200 条
       const ids = Object.keys(s.slackDrafts);
       for (const old of ids.slice(0, Math.max(0, ids.length - 200))) delete s.slackDrafts[old];
     });
-    log(`#${chName}`, `${from} @ 了你`, 'ask', r.answer.slice(0, 120), link);
+    log(`#${info.name}`, `${from} @ 了你`, 'ask', (draft.understanding || text).slice(0, 120), link, id);
     // 需要动手的（修复 / Jira 评论 / 改状态）照常附确认按钮，发在草稿卡的线程里
     const ui = replyUiAt(card.channel, card.ts);
-    for (const a of r.actions) {
+    for (const a of actions) {
       const key = a.issueKey.toUpperCase();
       if (!ISSUE_KEY_RE.test(key)) continue;
       if (a.type === 'comment') await replyFlow.createDraft(key, a.text, ui);
@@ -888,32 +905,48 @@ if (assistant) {
   });
 
   onBotMentioned(async (m) => {
-    const answered = answersInThread(store.get(), m.channel, m.threadTs);
-    if (answered >= MAX_BOT_ANSWERS_PER_THREAD) return;
-    const blocked = budget.blockedReason();
-    if (blocked) {
-      await postInChannelThread(m.channel, m.threadTs, '今天的 AI 额度用完了，明天再问我吧。');
+    const key = threadKey(m.channel, m.threadTs);
+    const today = shanghaiDate(new Date());
+    const st = store.get();
+    const daily = st.colleagueDaily?.date === today ? st.colleagueDaily.count : 0;
+    if (answersInThread(st, m.channel, m.threadTs) >= MAX_BOT_ANSWERS_PER_THREAD || daily >= MAX_COLLEAGUE_ANSWERS_PER_DAY) return;
+    // 先记数再 await：并发的两个 @ 不会都越过上限
+    store.update((s) => {
+      (s.botAnswers ??= {})[key] = (s.botAnswers[key] ?? 0) + 1;
+      s.colleagueDaily = { date: today, count: daily + 1 };
+      // 线程计数只留一周
+      const weekAgo = Date.now() / 1000 - 7 * 24 * 3600;
+      for (const k of Object.keys(s.botAnswers)) if (Number(k.split(':')[1]) < weekAgo) delete s.botAnswers[k];
+    });
+    const info = await channelInfo(m.channel);
+    // 和别的公司共享的频道（Slack Connect）不回答
+    if (info.extShared) return;
+    if (budget.blockedReason()) {
+      await postInChannelThread(m.channel, m.threadTs, '我现在没法查，请直接问 Sunny。');
       return;
     }
     const placeholder = await postInChannelThread(m.channel, m.threadTs, '🤔 查一下…');
-    store.update((s) => {
-      (s.botAnswers ??= {})[threadKey(m.channel, m.threadTs)] = answered + 1;
-    });
     const history = await channelThread(m.channel, m.threadTs, m.ts);
-    const text = stripMentions(m.text);
-    const keys = [...new Set([...history.map((h) => h.text), text].join('\n').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? [])];
+    const question = stripMentions(m.text);
+    const keys = [...new Set([...history.map((h) => h.text), question].join('\n').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? [])];
+    let answer: string;
     try {
-      const r = await assistant.ask({ question: text, history, issueKeys: keys, mode: 'colleague' });
-      await updateText(placeholder, r.answer);
+      answer = (await assistant.ask({ question, history: history.filter((h) => h.text !== '🤔 查一下…'), issueKeys: keys, mode: 'colleague' })).answer;
     } catch (err) {
       logger.error({ err }, '回答频道提问失败');
-      await updateText(placeholder, '抱歉，这个我暂时查不到，请直接问 Sunny。');
+      answer = '抱歉，这个我暂时查不到，请直接问 Sunny。';
     }
+    // 不让回答里的 @channel / @here / @某人 真的提醒到别人
+    await updateText(placeholder, neutralizeBroadcasts(answer, { users: true })).catch((err: unknown) => logger.warn({ err }, '更新频道回答失败'));
   });
 }
 
 onSlackDraft({
-  text: (id) => store.get().slackDrafts?.[id]?.text,
+  text: (id) => {
+    const d = store.get().slackDrafts?.[id];
+    // 已经发出 / 忽略的不再编辑
+    return d && !d.sentAt && !d.ignoredAt ? d.text : undefined;
+  },
   async send(id) {
     const d = store.get().slackDrafts?.[id];
     if (!d) return '这条草稿找不到了';
@@ -924,7 +957,7 @@ onSlackDraft({
       if (s.slackDrafts?.[id]) s.slackDrafts[id]!.sentAt = new Date().toISOString();
     });
     try {
-      await postInChannelThread(d.channel, d.threadTs, d.text);
+      await postInChannelThread(d.channel, d.threadTs, neutralizeBroadcasts(d.text));
     } catch (err) {
       store.update((s) => {
         if (s.slackDrafts?.[id]) delete s.slackDrafts[id]!.sentAt;

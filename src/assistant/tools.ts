@@ -106,3 +106,38 @@ export function assistantTools(d: AssistantToolDeps): Tool[] {
     },
   ];
 }
+
+/**
+ * 回答同事用的工具：只能查固定项目的 Jira 和 release 看板。
+ * 没有本地记录、没有读文件 / 代码——频道里任何人都能 @ 机器人，不能借它看到你的私有数据。
+ */
+export function colleagueTools(d: AssistantToolDeps & { project: string }): Tool[] {
+  const all = assistantTools(d);
+  const only = (name: string) => all.find((t) => t.spec.name === name)!;
+  const sameProject = (key: string) => key.toUpperCase().startsWith(`${d.project}-`);
+  const search = only('jira_search');
+  const issue = only('jira_issue');
+  return [
+    {
+      spec: { ...search.spec, description: `用 JQL 搜 ${d.project} 项目的 Jira（会自动限定在 ${d.project}）` },
+      async run(input) {
+        const jql = str(input.jql, 'jql');
+        const projects = [...jql.matchAll(/\bproject\s*(?:=|in)\s*\(?\s*"?([A-Z][A-Z0-9_]*)/gi)].map((m) => m[1]!.toUpperCase());
+        if (projects.some((p) => p !== d.project) || /\bkey\s*(=|in)/i.test(jql) && !new RegExp(`${d.project}-\\d+`).test(jql)) {
+          throw new ToolError(`只能查 ${d.project} 项目`);
+        }
+        const body = jql.replace(/\border\s+by\b[\s\S]*$/i, '').trim();
+        return search.run({ ...input, jql: `project = ${d.project}${body ? ` AND (${body})` : ''} ORDER BY updated DESC` });
+      },
+    },
+    {
+      spec: issue.spec,
+      async run(input) {
+        const key = str(input.key, 'key');
+        if (!sameProject(key)) throw new ToolError(`只能查 ${d.project} 的任务`);
+        return issue.run(input);
+      },
+    },
+    only('release_board'),
+  ];
+}

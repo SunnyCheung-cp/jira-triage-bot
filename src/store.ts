@@ -78,6 +78,8 @@ export interface AutopilotLogEntry {
   text: string;
   /** 评论或 PR 链接 */
   url?: string;
+  /** 频道草稿的 id（`频道:消息ts`），总结里判断是否还在等你 */
+  ref?: string;
 }
 
 export interface ReplyDraftRecord {
@@ -117,6 +119,8 @@ export interface State {
   budget?: BudgetState;
   /** 频道里有人 @ 你时起草的回复，键是 `频道:消息ts` */
   slackDrafts?: Record<string, SlackDraft>;
+  /** 同事 @ 机器人：今天回答了几次 */
+  colleagueDaily?: { date: string; count: number };
   /** 机器人在每个频道线程里主动回答的次数（防刷屏），键是 `频道:线程ts` */
   botAnswers?: Record<string, number>;
   /** 私信「模型」切换的模型（优先于 .env 的 ANALYSIS_MODEL / FIX_MODEL） */
