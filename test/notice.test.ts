@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { IssueChange } from '../src/jira/changes.js';
 import type { IssueChangedEvent } from '../src/jira/watcher.js';
-import { noticeLines, routeChange } from '../src/notify/notice.js';
+import { latestActivity, noticeLines, planNotice, routeChange } from '../src/notify/notice.js';
 import { NOTICE_ANALYZE_ACTION, noticeBlocks } from '../src/slack/blocks.js';
 
 const ME = { accountId: 'me-1', displayName: 'Sunny' };
@@ -59,5 +59,30 @@ describe('noticeBlocks', () => {
     );
     for (const b of blocks) if (b.type === 'section' && b.text) assert.ok(b.text.text.length <= 3000);
     assert.ok(!noticeBlocks({ issueKey: 'B2C-1', title: 't', url: 'u', meta: '', lines: [] }, { buttons: false }).some((b) => b.type === 'actions'));
+  });
+});
+
+describe('planNotice / latestActivity', () => {
+  it('第一次发根消息；之后续在线程里；上次已完成就重新开', () => {
+    assert.deepEqual(planNotice(undefined), { mode: 'root', count: 1 });
+    assert.deepEqual(planNotice({ updated: 'x', summary: 's' }), { mode: 'root', count: 1 });
+    assert.deepEqual(
+      planNotice({ updated: 'x', summary: 's', notice: { channel: 'D', ts: '1.1', count: 2 }, statusCategory: 'indeterminate' }),
+      { mode: 'thread', count: 3, root: { channel: 'D', ts: '1.1' } },
+    );
+    assert.deepEqual(
+      planNotice({ updated: 'x', summary: 's', notice: { channel: 'D', ts: '1.1', count: 2 }, statusCategory: 'done' }),
+      { mode: 'root', count: 1 },
+    );
+  });
+
+  it('最新动态取最后一项', () => {
+    assert.deepEqual(
+      latestActivity([
+        c({ kind: 'field', by: 'Dora', detail: '状态：In STG → QA PASSED', at: '2026-12-09T09:00:00.000+0800' }),
+        c({ by: 'Prakhar', text: '一二三四五六七八九十'.repeat(6), at: '2026-12-09T10:00:00.000+0800' }),
+      ]),
+      { by: 'Prakhar', action: `评论：${'一二三四五六七八九十'.repeat(4)}…`, at: '2026-12-09T10:00:00.000+0800' },
+    );
   });
 });

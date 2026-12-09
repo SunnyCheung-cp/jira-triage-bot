@@ -7,6 +7,9 @@ import type { ReplyFlow, ReplyUi } from '../reply/flow.js';
 import {
   ACTION_IDS,
   changeNoticeBlocks,
+  NOTICE_ANALYZE_ACTION,
+  noticeBlocks,
+  type NoticeView,
   fallbackText,
   kindChooserBlocks,
   LEGACY_CLOSE_ACTION,
@@ -83,6 +86,36 @@ export async function replyInThread(ref: MessageRef, text: string): Promise<void
   await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, unfurl_links: false });
 }
 
+/** 在某条消息的线程里发一句话，返回这条新消息的位置（用来放"分析中…"占位） */
+export async function postInThread(ref: MessageRef, text: string): Promise<MessageRef> {
+  const res = await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, unfurl_links: false });
+  if (!res.ts) throw new Error('发送线程消息失败：没有返回 ts');
+  return { channel: ref.channel, ts: res.ts };
+}
+
+const noticePayload = (view: NoticeView, buttons: boolean) => ({
+  text: `🔔 ${view.issueKey} ${view.title}：${view.lines[0] ?? ''}`.slice(0, 300),
+  blocks: noticeBlocks(view, { buttons }),
+});
+
+/** 发轻提醒：没传 thread 时是私信里的新根消息，传了就发在那个线程里 */
+export async function postNotice(view: NoticeView, opts: { buttons: boolean; thread?: MessageRef }): Promise<MessageRef> {
+  const channel = opts.thread?.channel ?? (await ownerDm());
+  const res = await slackApp.client.chat.postMessage({
+    channel,
+    ...(opts.thread ? { thread_ts: opts.thread.ts } : {}),
+    ...noticePayload(view, opts.buttons),
+    unfurl_links: false,
+  });
+  if (!res.ts) throw new Error('发送提醒失败：没有返回 ts');
+  return { channel, ts: res.ts };
+}
+
+/** 把某条消息改成这条提醒（根消息换成最新一条 / 分析失败时替换占位） */
+export async function updateNotice(ref: MessageRef, view: NoticeView, opts: { buttons: boolean }): Promise<void> {
+  await slackApp.client.chat.update({ ...ref, ...noticePayload(view, opts.buttons) });
+}
+
 /** 发送更新提醒；传 ref 时改写那条消息（例如替换"分析中…"占位） */
 export async function sendChangeNotice(n: ChangeNotice, ref?: MessageRef): Promise<MessageRef> {
   const payload = { text: `🔔 ${n.issueKey} 有更新：${n.title}`, blocks: changeNoticeBlocks(n) };
@@ -108,6 +141,26 @@ export async function sendTriage(summary: TriageSummary, ref?: MessageRef, opts?
   if (!res.ts) throw new Error('发送分诊卡片失败：没有返回 ts');
   return { channel, ts: res.ts };
 }
+
+export interface OwnerActivity {
+  /** 点了某个任务的按钮 */
+  issueKey?: string;
+  /** 在某个线程里发了消息（线程根消息的 ts） */
+  threadTs?: string;
+}
+
+let activityHandler: ((a: OwnerActivity) => void) | undefined;
+/** 你点了按钮或在线程里说话：用来清掉看板上的 🔔 */
+export function onOwnerActivity(fn: (a: OwnerActivity) => void): void {
+  activityHandler = fn;
+}
+const activity = (a: OwnerActivity) => {
+  try {
+    activityHandler?.(a);
+  } catch (err) {
+    logger.warn({ err }, '记录操作失败');
+  }
+};
 
 interface ButtonContext {
   issueKey: string;
@@ -148,6 +201,7 @@ async function checkButton({ body, action, client }: ButtonArgs, label: string):
   }
 
   const threadTs = (body.message?.thread_ts as string | undefined) ?? ts;
+  activity({ issueKey });
   return { issueKey, userId, channel, ts, threadTs, original: (body.message?.blocks ?? []) as KnownBlock[] };
 }
 
@@ -186,6 +240,34 @@ function registerDecisionAction(decision: Decision): void {
 }
 
 (Object.keys(ACTION_IDS) as Decision[]).forEach(registerDecisionAction);
+
+export interface NoticeAnalyzeContext {
+  issueKey: string;
+  /** 分析结果发在这个线程里 */
+  thread: MessageRef;
+  reply: (text: string) => Promise<void>;
+}
+let noticeAnalyzeHandler: ((ctx: NoticeAnalyzeContext) => Promise<void>) | undefined;
+export function onNoticeAnalyze(fn: (ctx: NoticeAnalyzeContext) => Promise<void>): void {
+  noticeAnalyzeHandler = fn;
+}
+
+slackApp.action<BlockAction<ButtonAction>>(NOTICE_ANALYZE_ACTION, async ({ ack, body, action, client }) => {
+  await ack();
+  const ctx = await checkButton({ body, action, client }, 'analyze');
+  if (!ctx) return;
+  const thread = { channel: ctx.channel, ts: ctx.threadTs };
+  const reply = async (text: string) => {
+    await client.chat.postMessage({ channel: ctx.channel, thread_ts: ctx.threadTs, text });
+  };
+  try {
+    if (!noticeAnalyzeHandler) return await reply('AI 分析未启用');
+    await noticeAnalyzeHandler({ issueKey: ctx.issueKey, thread, reply });
+  } catch (err) {
+    logger.error({ err, issueKey: ctx.issueKey }, '处理分析按钮出错');
+    await reply(`❌ ${ctx.issueKey} 分析出错：${String(err).slice(0, 500)}`);
+  }
+});
 
 slackApp.action<BlockAction<ButtonAction>>(LEGACY_CLOSE_ACTION, async ({ ack, body, action, client }) => {
   await ack();
@@ -308,6 +390,8 @@ onCommand(/^ping$/i, '`ping` 测试是否在线', async () => 'pong 🏓 机器�
 slackApp.message(async ({ message, say }) => {
   if (!('user' in message) || message.user !== config.SLACK_OWNER_USER_ID) return;
   if (!('text' in message) || !message.text) return;
+  const threadTs = 'thread_ts' in message ? (message.thread_ts as string | undefined) : undefined;
+  if (threadTs) activity({ threadTs });
   const text = message.text.trim();
   for (const { pattern, handler } of commands) {
     const m = pattern.exec(text);

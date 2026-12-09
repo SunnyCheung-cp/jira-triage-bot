@@ -10,6 +10,8 @@ export interface IssueChangedEvent {
   url: string;
   changes: IssueChange[];
   source: 'poll' | 'webhook' | 'manual';
+  /** 点提醒上的「🧠 分析」时：分析结果发在这个线程里 */
+  thread?: { channel: string; ts: string };
 }
 
 export interface WatcherOptions {
@@ -152,7 +154,7 @@ export class JiraWatcher {
   }
 
   /** 不管有没有变化，强制分析一次（私信「分析 KEY」） */
-  forceIssue(key: string): boolean {
+  forceIssue(key: string, thread?: IssueChangedEvent['thread']): boolean {
     return this.queue.enqueue(`force:${key}`, async () => {
       const { jira, store } = this.opts;
       const issue = await jira.getIssue(key);
@@ -161,6 +163,7 @@ export class JiraWatcher {
         url: jira.issueUrl(key),
         changes: [{ kind: 'manual', at: this.now().toISOString(), detail: '手动要求分析' }],
         source: 'manual',
+        ...(thread ? { thread } : {}),
       });
       store.update((s) => {
         s.issues[key] = {
@@ -286,8 +289,9 @@ export class JiraWatcher {
 }
 
 /** 每次处理任务时写进记录的基本字段（经办人用于汇总里标出别人的任务） */
-function recordFields(i: JiraIssue): Pick<IssueRecord, 'updated' | 'summary' | 'assigneeId' | 'assigneeName'> {
+function recordFields(i: JiraIssue): Pick<IssueRecord, 'updated' | 'summary' | 'assigneeId' | 'assigneeName' | 'statusCategory'> {
   return {
+    statusCategory: i.fields.status?.statusCategory?.key,
     updated: i.fields.updated,
     summary: i.fields.summary,
     assigneeId: i.fields.assignee?.accountId,

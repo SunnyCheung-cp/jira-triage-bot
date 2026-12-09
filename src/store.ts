@@ -24,6 +24,14 @@ export interface IssueRecord {
   updated: string;
   summary: string;
   lastNotifiedAt?: string;
+  /** 上次记录时的状态类别（new / indeterminate / done）；done 之后的下一次提醒重新开根消息 */
+  statusCategory?: string;
+  /** 这个任务的第一条提醒；后续提醒回复在它的线程里，并把根消息换成最新一条 */
+  notice?: { channel: string; ts: string; count: number };
+  /** 有新动静、你还没处理（看板上的 🔔） */
+  unread?: boolean;
+  /** 最近一次变化，看板上的"最新动态" */
+  lastActivity?: { by: string; action: string; at: string };
   /** 经办人（汇总里标出别人的任务；自动修复只修自己的） */
   assigneeId?: string;
   assigneeName?: string;

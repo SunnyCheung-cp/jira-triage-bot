@@ -36,6 +36,8 @@ const schema = z.object({
   TRIGGER_MODE: z.enum(['poll', 'webhook']).default('poll'),
   POLL_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(120).default(5),
   JIRA_SCOPE_JQL: z.string().default('assignee = currentUser() AND statusCategory != Done'),
+  /** 扫"在范围外的任务里 @ 了我"的范围；设成空字符串就不扫 */
+  JIRA_MENTION_JQL: z.string().default('project = B2C'),
   /** 是否忽略我自己的改动（自己加评论、改状态不提醒） */
   IGNORE_OWN_CHANGES: boolean(true),
   JIRA_WEBHOOK_SECRET: optional,

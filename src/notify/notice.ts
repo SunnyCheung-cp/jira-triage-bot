@@ -1,5 +1,6 @@
 import type { IssueChange } from '../jira/changes.js';
 import type { IssueChangedEvent } from '../jira/watcher.js';
+import type { IssueRecord } from '../store.js';
 
 const COMMENT_MAX = 300;
 
@@ -29,4 +30,25 @@ export function noticeLines(
     if (c.kind === 'manual') return `🧠 ${c.detail}`;
     return `🔄 ${by}：${c.detail}`;
   });
+}
+
+/** 这次提醒发成新的根消息，还是续在这个任务之前的提醒线程里（上次已完成的任务重新开一条） */
+export function planNotice(
+  rec: IssueRecord | undefined,
+): { mode: 'root'; count: 1 } | { mode: 'thread'; count: number; root: { channel: string; ts: string } } {
+  if (!rec?.notice || rec.statusCategory === 'done') return { mode: 'root', count: 1 };
+  return { mode: 'thread', count: rec.notice.count + 1, root: { channel: rec.notice.channel, ts: rec.notice.ts } };
+}
+
+/** 看板上的"最新动态"：最后一项变化，评论只取前 40 字 */
+export function latestActivity(changes: IssueChange[]): NonNullable<IssueRecord['lastActivity']> | undefined {
+  const last = changes.at(-1);
+  if (!last) return undefined;
+  const action =
+    last.kind === 'comment'
+      ? `评论：${clip(oneLine(last.text ?? last.detail), 40)}`
+      : last.kind === 'new_to_me'
+        ? '新任务'
+        : last.detail;
+  return { by: last.by ?? '有人', action, at: last.at };
 }

@@ -16,18 +16,24 @@ import { ISSUE_KEY_RE, startWebhookServer } from './jira/webhook.js';
 import { BedrockClient } from './llm/bedrock.js';
 import { logger } from './logger.js';
 import { createReplyDrafter } from './reply/draft.js';
+import { latestActivity, noticeLines, planNotice, routeChange } from './notify/notice.js';
 import { createReplyFlow, type ReplyUi } from './reply/flow.js';
+import type { NoticeView } from './slack/blocks.js';
 import {
+  type MessageRef,
   onCommand,
   onDecision,
+  onNoticeAnalyze,
+  onOwnerActivity,
   onReply,
+  postInThread,
+  postNotice,
   replyInThread,
   replyUiAt,
-  sendChangeNotice,
   sendText,
   sendTriage,
   slackApp,
-  type MessageRef,
+  updateNotice,
 } from './slack/app.js';
 import { patchIssue, recordUsage, Store, type UsageKind } from './store.js';
 import type { Usage } from './llm/types.js';
@@ -157,58 +163,103 @@ onCommand(/^(?:digest|汇总)$/i, '`汇总` 立即发一次待处理汇总', asy
   return '✅ 已发送汇总（不影响今天 10:00 的自动汇总）';
 });
 
-/** 有效变化 → （有 Bedrock 时）AI 分析 → 分诊卡片；分析失败时退回普通提醒 */
-async function handleChange(e: IssueChangedEvent): Promise<void> {
-  const notice = {
+/** 轻提醒的内容：谁、做了什么 / 说了什么 */
+function noticeView(e: IssueChangedEvent, footer?: string): NoticeView {
+  const f = e.issue.fields;
+  const mine = f.assignee?.accountId === store.get().myAccountId;
+  return {
     issueKey: e.issue.key,
-    title: e.issue.fields.summary,
+    title: f.summary,
     url: e.url,
-    issueType: e.issue.fields.issuetype?.name,
-    priority: e.issue.fields.priority?.name,
-    status: e.issue.fields.status?.name,
-    changes: e.changes,
+    meta: [f.issuetype?.name, f.priority?.name, f.status?.name, mine ? '你' : (f.assignee?.displayName ?? '未分配')]
+      .filter(Boolean)
+      .join(' · '),
+    lines: noticeLines(e.changes, { issueUrl: e.url, assigneeName: f.assignee?.displayName, mine }),
+    ...(footer ? { footer } : {}),
   };
+}
 
-  let ref: MessageRef;
-  const overBudget = analyze ? budget.blockedReason() : undefined;
-  if (!analyze || overBudget) {
-    ref = await sendChangeNotice(notice);
-    if (overBudget) {
-      await replyInThread(ref, `💰 ${overBudget}，这次没有做 AI 分析。明天可以私信 \`分析 ${e.issue.key}\`。`);
-    }
+/**
+ * 发轻提醒：任务的第一条是新的根消息；之后的回复在它的线程里，并把根消息换成最新一条。
+ * 返回这个任务提醒线程的根消息。
+ */
+async function sendNotice(e: IssueChangedEvent, opts: { buttons: boolean; extra?: string }): Promise<MessageRef> {
+  const plan = planNotice(store.get().issues[e.issue.key]);
+  const view = noticeView(e, plan.count > 1 ? `线程里共 ${plan.count} 条更新` : undefined);
+  if (opts.extra) view.lines.push(opts.extra);
+  let root: MessageRef;
+  if (plan.mode === 'thread') {
+    root = plan.root;
+    await postNotice(noticeView(e), { buttons: false, thread: root });
+    if (opts.extra) await replyInThread(root, opts.extra);
+    await updateNotice(root, view, { buttons: opts.buttons }).catch(async (err: unknown) => {
+      // 根消息被删了：重新开一条
+      logger.warn({ err, key: e.issue.key }, '更新提醒根消息失败，重新发一条');
+      root = await postNotice({ ...view, footer: undefined }, { buttons: opts.buttons });
+    });
   } else {
-    ref = await sendText(`🔍 正在分析 <${e.url}|${e.issue.key}> ${e.issue.fields.summary}…`);
-    try {
-      const summary = await analyze(e);
-      const gate = fixer
-        ? await evaluateAutoFix({
-            assignedToMe: e.issue.fields.assignee?.accountId === store.get().myAccountId,
-            triage: summary,
-            autoFix: config.AUTO_FIX,
-            fix: store.get().issues[e.issue.key]?.fix,
-            bases: fixBases,
-            workspaceDir: config.WORKSPACE_DIR,
-            exec: realExec,
-          })
-        : undefined;
-      // 这次分析本身可能刚好把预算用完：那就不显示"正在修复"，保留按钮
-      const plan = planAfterAnalysis(gate, budget.blockedReason());
-      await sendTriage(summary, ref, plan.card);
-      // 点「回复」/ 修复时要用分析结果；修复流程要在卡片线程里发进度，slack 也先存上
-      patchIssue(store, e.issue, {
-        triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) },
-        slack: ref,
-      });
-      // handleChange 本身就在 watcher 的串行队列里，直接 await 即可
-      if (plan.autoFix && fixer) await autoFix(e.issue.key);
-    } catch (err) {
-      logger.error({ err, key: e.issue.key }, 'AI 分析失败');
-      await sendChangeNotice(notice, ref);
-      await replyInThread(ref, `❌ AI 分析失败：${String(err).slice(0, 500)}\n可以私信发 \`分析 ${e.issue.key}\` 重试。`);
-    }
+    root = await postNotice(view, { buttons: opts.buttons });
+  }
+  const activity = latestActivity(e.changes);
+  patchIssue(store, e.issue, {
+    notice: { ...root, count: plan.mode === 'thread' && root.ts === plan.root.ts ? plan.count : 1 },
+    unread: true,
+    ...(activity ? { lastActivity: activity } : {}),
+  });
+  return root;
+}
+
+/** 有效变化：新分配给你的 / 手动要求的跑 AI 分析，其余只发轻提醒（提醒上可以再点「🧠 分析」） */
+async function handleChange(e: IssueChangedEvent): Promise<void> {
+  const myAccountId = store.get().myAccountId ?? '';
+  if (routeChange(e, myAccountId) === 'notice') {
+    await sendNotice(e, { buttons: true });
+    return;
   }
 
-  patchIssue(store, e.issue, { slack: ref });
+  const overBudget = analyze ? budget.blockedReason() : undefined;
+  if (!analyze || overBudget) {
+    const why = overBudget ? `💰 ${overBudget}，这次没有做 AI 分析。` : 'AI 分析未启用（.env 里没有模型配置）。';
+    if (e.thread) await replyInThread(e.thread, why);
+    else await sendNotice(e, { buttons: true, extra: why });
+    return;
+  }
+
+  // 点提醒上的「🧠 分析」：结果发在那个线程里；否则发一条新的根消息
+  const thread = e.thread;
+  const ref = thread
+    ? await postInThread(thread, `🔍 正在分析 ${e.issue.key}…`)
+    : await sendText(`🔍 正在分析 <${e.url}|${e.issue.key}> ${e.issue.fields.summary}…`);
+  /** 修复进度、自动评论都发在这个线程里 */
+  const threadRoot = thread ?? ref;
+  try {
+    const summary = await analyze(e);
+    const gate = fixer
+      ? await evaluateAutoFix({
+          assignedToMe: e.issue.fields.assignee?.accountId === myAccountId,
+          triage: summary,
+          autoFix: config.AUTO_FIX,
+          fix: store.get().issues[e.issue.key]?.fix,
+          bases: fixBases,
+          workspaceDir: config.WORKSPACE_DIR,
+          exec: realExec,
+        })
+      : undefined;
+    // 这次分析本身可能刚好把预算用完：那就不显示"正在修复"，保留按钮
+    const plan = planAfterAnalysis(gate, budget.blockedReason());
+    await sendTriage(summary, ref, plan.card);
+    patchIssue(store, e.issue, {
+      triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) },
+      slack: threadRoot,
+    });
+    // handleChange 本身就在 watcher 的串行队列里，直接 await 即可
+    if (plan.autoFix && fixer) await autoFix(e.issue.key);
+  } catch (err) {
+    logger.error({ err, key: e.issue.key }, 'AI 分析失败');
+    await updateNotice(ref, noticeView(e), { buttons: !thread });
+    await replyInThread(threadRoot, `❌ AI 分析失败：${String(err).slice(0, 500)}\n可以再点「🧠 分析」或私信 \`分析 ${e.issue.key}\` 重试。`);
+    patchIssue(store, e.issue, { slack: threadRoot });
+  }
 }
 
 /** 自动修复出错只提醒，不能让 watcher 以为通知失败而重新分析 */
@@ -281,6 +332,23 @@ onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
 });
 onReply(replyFlow);
 
+// 提醒上的「🧠 分析」：结果发在这条提醒的线程里
+onNoticeAnalyze(async ({ issueKey, thread, reply }) => {
+  if (!watcher) return reply('Jira 监控未启用');
+  const queued = watcher.forceIssue(issueKey, thread);
+  await reply(queued ? `🧠 已排队分析 *${issueKey}*，结果发在这里` : `⏳ ${issueKey} 已在队列中`);
+});
+
+// 你点了某个任务的按钮，或在它的提醒 / 卡片线程里说话 → 清掉看板上的 🔔
+onOwnerActivity(({ issueKey, threadTs }) => {
+  store.update((s) => {
+    for (const [key, rec] of Object.entries(s.issues)) {
+      const hit = key === issueKey || (threadTs && (rec.notice?.ts === threadTs || rec.slack?.ts === threadTs));
+      if (hit && rec.unread) rec.unread = false;
+    }
+  });
+});
+
 function setupJira(): string {
   if (!jira) {
     logger.warn('JIRA_BASE_URL / JIRA_EMAIL / JIRA_API_TOKEN 未填全，Jira 监控未启用');
@@ -292,6 +360,11 @@ function setupJira(): string {
     store,
     scopeJql: scope,
     ignoreOwn: config.IGNORE_OWN_CHANGES,
+    ...(config.JIRA_MENTION_JQL.trim() ? { mentionJql: config.JIRA_MENTION_JQL } : {}),
+    // 范围外的任务里有人 @ 你：只提醒这一次（不带按钮，任务不加入监控）
+    onMention: async (e) => {
+      await postNotice(noticeView(e), { buttons: false });
+    },
     notify: async (t) => {
       await sendText(t);
     },
