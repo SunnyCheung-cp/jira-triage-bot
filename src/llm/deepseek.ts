@@ -38,6 +38,8 @@ interface RawResponse {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** deepseek-chat 单次最多输出 8K token，超过会 400 */
+const MAX_OUTPUT_TOKENS = 8192;
 
 /** 机器人内部的 Converse 结构 → OpenAI chat 格式（DeepSeek 用的就是这个） */
 export function toOpenAiMessages(system: string, messages: Message[]): OpenAiMessage[] {
@@ -50,7 +52,8 @@ export function toOpenAiMessages(system: string, messages: Message[]): OpenAiMes
           ? [{ id: b.toolUse.toolUseId, type: 'function', function: { name: b.toolUse.name, arguments: JSON.stringify(b.toolUse.input ?? {}) } }]
           : [],
       );
-      out.push({ role: 'assistant', content: text || null, ...(calls.length ? { tool_calls: calls } : {}) });
+      // 没有工具调用时 content 不能是 null（DeepSeek 会拒绝），空回合发空字符串
+      out.push(calls.length ? { role: 'assistant', content: text || null, tool_calls: calls } : { role: 'assistant', content: text });
       continue;
     }
     // 工具结果在 OpenAI 格式里是单独的 tool 消息，要排在同一轮文字前面
@@ -109,7 +112,7 @@ export class DeepSeekClient implements LlmClient {
     const body = JSON.stringify({
       model: req.model,
       messages: toOpenAiMessages(req.system, req.messages),
-      max_tokens: req.maxTokens,
+      max_tokens: Math.min(req.maxTokens, MAX_OUTPUT_TOKENS),
       ...(req.tools.length
         ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } })) }
         : {}),
@@ -120,9 +123,17 @@ export class DeepSeekClient implements LlmClient {
         method: 'POST',
         headers: { Authorization: `Bearer ${this.opts.apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json' },
         body,
-        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 180_000),
+        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 300_000),
       });
-      if (res.ok) return fromOpenAi((await res.json()) as RawResponse);
+      if (res.ok) {
+        const raw = (await res.json()) as RawResponse;
+        // DeepSeek 资源紧张时 200 + finish_reason=insufficient_system_resource：当作可重试
+        if (raw.choices?.[0]?.finish_reason === 'insufficient_system_resource' && attempt < maxRetries) {
+          await sleep(Math.min(30_000, (this.opts.retryDelayMs ?? 2_000) * 2 ** attempt));
+          continue;
+        }
+        return fromOpenAi(raw);
+      }
 
       const text = await res.text().catch(() => '');
       if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
@@ -130,7 +141,15 @@ export class DeepSeekClient implements LlmClient {
         continue;
       }
       const hint =
-        res.status === 401 ? '（API Key 不对）' : res.status === 402 ? '（余额不足）' : res.status === 429 ? '（被限流）' : '';
+        res.status === 401
+          ? '（API Key 不对）'
+          : res.status === 402
+            ? '（余额不足）'
+            : res.status === 429
+              ? '（被限流）'
+              : /context length|maximum context/i.test(text)
+                ? '（上下文超出 DeepSeek 约 128K 的上限：这个任务要读的内容太多，换 Claude 或缩小范围）'
+                : '';
       throw new DeepSeekError(`DeepSeek ${res.status}${hint}: ${text.slice(0, 300)}`, res.status);
     }
   }

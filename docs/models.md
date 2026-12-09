@@ -20,13 +20,15 @@
 | `global.anthropic.claude-sonnet-5-5` | Bedrock | 分析 | `AWS_BEARER_TOKEN_BEDROCK` + `AWS_REGION` | 默认分析模型 |
 | `global.anthropic.claude-opus-5-5` | Bedrock | 修复 / 分析 | 同上 | 默认修复模型，改代码最稳 |
 | `global.anthropic.claude-haiku-4-5` | Bedrock | 分析 | 同上 | 更便宜、更快，复杂问题可能不够 |
-| `deepseek-chat` | DeepSeek | 分析 | `DEEPSEEK_API_KEY`（可选 `DEEPSEEK_BASE_URL`，默认 `https://api.deepseek.com`） | 支持工具调用；本机现在就能用 |
+| `deepseek-chat` | DeepSeek | 分析 | `DEEPSEEK_API_KEY`（可选 `DEEPSEEK_BASE_URL`，默认 `https://api.deepseek.com`） | 支持工具调用；本机现在就能用；约 128K 上下文，单轮最多 8K 输出（超过的请求机器人会自动压到 8K） |
 
 - 表里的就是 `src/llm/models.ts` 里的 `MODELS`，改一处要同步另一处。
 - 列表外的 Bedrock Claude ID（例如别的区域前缀 `us.anthropic.…`）也能填，会提示"不在推荐列表"，能不能用取决于账号开通了什么。
 - Bedrock 上的 Claude 受地区限制，部署到海外后才能用；在本机先用 `deepseek-chat`。
 - 修复建议保持 Opus：要改代码并通过 typecheck / ESLint，模型越强越稳。也可以 `模型 修复 deepseek-chat`，但自动修复门槛不变，失败会转成决策卡。
-- 没写 DeepSeek 的推理模型：不确定它支持工具调用，而分析 / 判断都要靠工具读代码、查 Jira。
+- DeepSeek 只能选表里的 `deepseek-chat`。推理模型（如 `deepseek-reasoner`）的工具调用协议不同，`模型` 指令会拒绝。
+- **只配了 DeepSeek、没配 Bedrock 时：** 分析模型会自动改用 `deepseek-chat`（`模型` 里会写明"自动改用"），不用改 `.env`；修复模型不会自动换，修复会失败并转成决策卡——想让 DeepSeek 修，发 `模型 修复 deepseek-chat`。
+- **长分析可能超出 DeepSeek 的上下文：** 要读很多文件的任务可能在中途报"上下文超出"，这类任务换 Claude 更稳。
 
 ## 价格（每日预算用）
 

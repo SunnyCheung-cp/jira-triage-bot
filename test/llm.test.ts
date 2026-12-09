@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DeepSeekClient } from '../src/llm/deepseek.js';
-import { findModel, MODELS, providerOf, RoleClient } from '../src/llm/models.js';
+import { effectiveModel, findModel, modelChoiceError, MODELS, providerOf, RoleClient } from '../src/llm/models.js';
 import type { ConverseRequest, ConverseResponse, LlmClient } from '../src/llm/types.js';
 import { parseModelPrices, priceFor, DEFAULT_PRICES } from '../src/budget/pricing.js';
 
@@ -111,5 +111,59 @@ describe('model catalog', () => {
     assert.deepEqual(priceFor('deepseek-chat'), DEFAULT_PRICES.opus);
     const o = parseModelPrices('{"deepseek":{"input":0.5,"cacheWrite":0.5,"cacheRead":0.1,"output":2}}');
     assert.equal(priceFor('deepseek-chat', o).input, 0.5);
+  });
+});
+
+describe('DeepSeek 边界情况', () => {
+  const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+  const choice = (message: unknown, finish = 'stop') => ({ choices: [{ finish_reason: finish, message }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+
+  it('max_tokens 不超过 8192；空的助手回合发空字符串；催交卷的文字排在工具结果后面', async () => {
+    let body: any;
+    const fetchImpl = (async (_u: string, init: RequestInit) => {
+      body = JSON.parse(String(init.body));
+      return ok(choice({ content: 'x' }));
+    }) as unknown as typeof fetch;
+    await new DeepSeekClient({ apiKey: 'k', fetchImpl }).converse({
+      ...req,
+      maxTokens: 16_000,
+      messages: [
+        { role: 'user', content: [{ text: 'q' }] },
+        { role: 'assistant', content: [] },
+        { role: 'user', content: [{ text: 'please submit' }] },
+        { role: 'assistant', content: [{ toolUse: { toolUseId: 'a', name: 'grep', input: {} } }, { toolUse: { toolUseId: 'b', name: 'grep', input: {} } }] },
+        { role: 'user', content: [{ toolResult: { toolUseId: 'a', content: [{ text: 'A' }] } }, { toolResult: { toolUseId: 'b', content: [{ text: 'boom' }], status: 'error' } }, { text: '轮数快用完了' }] },
+      ],
+    });
+    assert.equal(body.max_tokens, 8192);
+    assert.deepEqual(body.messages[2], { role: 'assistant', content: '' });
+    assert.deepEqual(body.messages.slice(5).map((m: any) => m.role), ['tool', 'tool', 'user']);
+    assert.equal(body.messages[6].content, 'ERROR: boom');
+  });
+
+  it('资源不足会重试；上下文超长给出提示', async () => {
+    let n = 0;
+    const busy = (async () => (++n === 1 ? ok(choice({ content: '' }, 'insufficient_system_resource')) : ok(choice({ content: 'done' })))) as unknown as typeof fetch;
+    const r = await new DeepSeekClient({ apiKey: 'k', fetchImpl: busy, retryDelayMs: 1 }).converse(req);
+    assert.equal(n, 2);
+    assert.deepEqual(r.message.content, [{ text: 'done' }]);
+    const long = (async () =>
+      new Response('{"error":{"message":"This model\'s maximum context length is 131072 tokens"}}', { status: 400 })) as unknown as typeof fetch;
+    await assert.rejects(new DeepSeekClient({ apiKey: 'k', fetchImpl: long }).converse(req), /上下文/);
+  });
+});
+
+describe('modelChoiceError / 回退', () => {
+  it('DeepSeek 只认列表里的 ID；没配 Key 的平台不让选', () => {
+    assert.match(modelChoiceError('deepseek-reasoner', { deepseek: true }) ?? '', /列表/);
+    assert.equal(modelChoiceError('deepseek-chat', { deepseek: true }), undefined);
+    assert.match(modelChoiceError('deepseek-chat', { bedrock: true }) ?? '', /DEEPSEEK_API_KEY/);
+    assert.equal(modelChoiceError('us.anthropic.claude-opus-5-5', { bedrock: true }), undefined);
+    assert.match(modelChoiceError('gpt-5', { bedrock: true }) ?? '', /不认识/);
+  });
+  it('分析模型的平台没配置、但有 DeepSeek 时自动回退；修复不回退', () => {
+    assert.equal(effectiveModel('global.anthropic.claude-sonnet-5-5', 'analysis', { deepseek: true }), 'deepseek-chat');
+    assert.equal(effectiveModel('global.anthropic.claude-sonnet-5-5', 'analysis', { bedrock: true, deepseek: true }), 'global.anthropic.claude-sonnet-5-5');
+    assert.equal(effectiveModel('global.anthropic.claude-opus-5-5', 'fix', { deepseek: true }), 'global.anthropic.claude-opus-5-5');
   });
 });

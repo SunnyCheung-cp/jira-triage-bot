@@ -18,7 +18,7 @@ export const MODELS: ModelInfo[] = [
   { id: 'global.anthropic.claude-sonnet-5-5', provider: 'bedrock', label: 'Claude Sonnet 5.5', recommended: ['analysis'], note: '默认分析模型' },
   { id: 'global.anthropic.claude-opus-5-5', provider: 'bedrock', label: 'Claude Opus 5.5', recommended: ['fix', 'analysis'], note: '默认修复模型，最稳' },
   { id: 'global.anthropic.claude-haiku-4-5', provider: 'bedrock', label: 'Claude Haiku 4.5', recommended: ['analysis'], note: '更便宜、更快' },
-  { id: 'deepseek-chat', provider: 'deepseek', label: 'DeepSeek Chat', recommended: ['analysis'], note: '支持工具调用；本机可用' },
+  { id: 'deepseek-chat', provider: 'deepseek', label: 'DeepSeek Chat', recommended: ['analysis'], note: '支持工具调用；本机可用；约 128K 上下文、单轮最多 8K 输出' },
 ];
 
 export const PROVIDER_ENV: Record<Provider, string> = {
@@ -55,4 +55,23 @@ export class RoleClient implements LlmClient {
     if (!client) return Promise.reject(new Error(`${model} 需要先在 .env 里配置 ${PROVIDER_ENV[provider]}`));
     return client.converse({ ...req, model });
   }
+}
+
+export type ReadyProviders = Partial<Record<Provider, boolean>>;
+
+/** 切换模型前的检查：不认识的 / 平台没配 Key 的不让选；DeepSeek 只认列表里的（推理模型的工具调用协议不同） */
+export function modelChoiceError(id: string, ready: ReadyProviders): string | undefined {
+  const provider = providerOf(id);
+  if (!provider) return `不认识 \`${id}\`。发 \`模型\` 看可选列表`;
+  if (provider === 'deepseek' && !findModel(id)) return `DeepSeek 只能选列表里的模型（\`${MODELS.filter((m) => m.provider === 'deepseek').map((m) => m.id).join('`、`')}\`）`;
+  if (!ready[provider]) return `\`${id}\` 需要先在 .env 里配置 ${PROVIDER_ENV[provider]} 并重启`;
+  return undefined;
+}
+
+/** 选的分析模型所在平台没配置、但配了 DeepSeek 时，分析自动用 deepseek-chat；修复不自动换（改代码要求更高） */
+export function effectiveModel(chosen: string, role: ModelRole, ready: ReadyProviders): string {
+  const provider = providerOf(chosen);
+  if (provider && ready[provider]) return chosen;
+  if (role === 'analysis' && ready.deepseek) return 'deepseek-chat';
+  return chosen;
 }
