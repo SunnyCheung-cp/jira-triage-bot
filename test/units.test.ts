@@ -354,3 +354,17 @@ describe('建单确认卡', () => {
     assert.ok(btn.confirm);
   });
 });
+
+describe('规则建议卡', () => {
+  it('列出规则，按钮带 id；采纳带确认框', async () => {
+    const { learnProposalBlocks, LEARN_ACTIONS } = await import('../src/slack/blocks.js');
+    const blocks = learnProposalBlocks('p1', ['No "Hi team" <openers>', 'Keep it short']);
+    const text = JSON.stringify(blocks);
+    assert.match(text, /No \\"Hi team\\" &lt;openers&gt;/);
+    assert.match(text, /Keep it short/);
+    const actions = blocks.find((b) => b.type === 'actions') as { elements: { action_id: string; value: string; confirm?: unknown }[] };
+    assert.deepEqual(actions.elements.map((e) => e.action_id), [LEARN_ACTIONS.accept, LEARN_ACTIONS.ignore]);
+    assert.deepEqual(JSON.parse(actions.elements[0]!.value), { id: 'p1' });
+    assert.ok(actions.elements[0]!.confirm);
+  });
+});

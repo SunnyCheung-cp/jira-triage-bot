@@ -82,11 +82,22 @@ export interface SlackDraft {
   understanding: string;
   /** 草稿（和原消息同语言） */
   text: string;
+  /** AI 生成的原文（你编辑前） */
+  aiText?: string;
   permalink?: string;
   /** 私信里那张卡片 */
   card?: { channel: string; ts: string };
   sentAt?: string;
   ignoredAt?: string;
+}
+
+/** 一次草稿发送：AI 原文和你最终发的版本（学回复规范用） */
+export interface EditLogEntry {
+  at: string;
+  kind: 'jira' | 'slack';
+  ai: string;
+  final: string;
+  edited: boolean;
 }
 
 export interface TicketDraft {
@@ -118,6 +129,8 @@ export interface ReplyDraftRecord {
   kind: ReplyKind;
   /** 轻量 Markdown，发 Jira 时用 textToAdf 转换 */
   text: string;
+  /** AI 生成的原文（你编辑前）；发送时和 text 对比，学你的改法 */
+  aiText?: string;
   /** 草稿消息在 Slack 的位置 */
   channel: string;
   ts: string;
@@ -151,6 +164,10 @@ export interface State {
   budget?: BudgetState;
   /** 频道里有人 @ 你时起草的回复，键是 `频道:消息ts` */
   slackDrafts?: Record<string, SlackDraft>;
+  /** 每次草稿发送的 AI 原文 / 最终版本，最多 200 条 */
+  editLog?: EditLogEntry[];
+  /** 学回复规范：上次提建议的时间，和等你确认的建议 */
+  learn?: { lastProposalAt?: string; proposals?: Record<string, { rules: string[]; at: string; doneAt?: string }> };
   /** 助手起草、等你点「🎫 建单」的 Jira 单 */
   ticketDrafts?: Record<string, TicketDraft>;
   /** 同事 @ 机器人：今天回答了几次 */

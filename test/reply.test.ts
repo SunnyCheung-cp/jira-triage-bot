@@ -125,6 +125,24 @@ describe('createReplyFlow', () => {
     return { store, fake, flow, ui, calls, drafts, comments, status };
   }
 
+  it('发送时记下 AI 原文和最终版本（学回复规范用）', async () => {
+    const t = setup();
+    await t.flow.generate('B2C-1', 'fix', t.ui);
+    await t.flow.saveEdit('B2C-1', '## Root cause\nA, edited', t.ui);
+    await t.flow.send('B2C-1', t.ui);
+    assert.deepEqual(
+      t.store.get().editLog?.map((e) => [e.kind, e.ai, e.final, e.edited]),
+      [['jira', '## Root cause\nA', '## Root cause\nA, edited', true]],
+    );
+  });
+
+  it('助手起草的评论也记；没改过就标 edited=false', async () => {
+    const t = setup();
+    await t.flow.createDraft('B2C-1', 'Thanks, checking.', t.ui);
+    await t.flow.send('B2C-1', t.ui);
+    assert.deepEqual(t.store.get().editLog?.map((e) => e.edited), [false]);
+  });
+
   it('没有分析结果时提示先分析', async () => {
     const t = setup({ triage: null });
     await t.flow.start('B2C-1', t.ui);

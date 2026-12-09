@@ -181,6 +181,39 @@ export function ticketConfirmBlocks(t: TicketView): KnownBlock[] {
   ];
 }
 
+/** 从你的修改里学到的回复规则：点了才写进 jira-reply skill */
+export const LEARN_ACTIONS = { accept: 'learn_accept', ignore: 'learn_ignore' } as const;
+
+export function learnProposalBlocks(id: string, rules: string[]): KnownBlock[] {
+  const value = JSON.stringify({ id });
+  return [
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: clip(`🧑‍🎓 *从你改过的草稿里学到这些写法*，要写进回复规范（jira-reply skill）吗？\n${rules.map((r) => `• ${escapeText(r)}`).join('\n')}`) },
+    },
+    {
+      type: 'actions',
+      block_id: 'learn_proposal',
+      elements: [
+        {
+          type: 'button',
+          action_id: LEARN_ACTIONS.accept,
+          text: { type: 'plain_text', text: '✅ 写进 skill' },
+          style: 'primary',
+          value,
+          confirm: {
+            title: { type: 'plain_text', text: '写进 skill？' },
+            text: { type: 'mrkdwn', text: '会追加到 jira-reply/SKILL.md 的「Learned from Sunny\'s edits」一节，以后的草稿都按它写。' },
+            confirm: { type: 'plain_text', text: '写进去' },
+            deny: { type: 'plain_text', text: '取消' },
+          },
+        },
+        { type: 'button', action_id: LEARN_ACTIONS.ignore, text: { type: 'plain_text', text: '🙈 不要' }, value },
+      ],
+    },
+  ];
+}
+
 /** 助手提议改状态时的确认按钮 */
 export const ASSISTANT_TRANSITION_ACTION = 'assistant_transition';
 

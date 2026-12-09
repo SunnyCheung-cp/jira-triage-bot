@@ -26,6 +26,7 @@ src/
 ├── jira/changes.ts   # pure: what counts as a meaningful change
 ├── notify/notice.ts  # routeChange (notice vs analyze), notice lines, thread continuation, latest activity
 ├── release/board.ts  # release board text grouped by workflow status
+├── learn/learn.ts    # edit log (AI draft vs sent), rule proposals, append to the jira-reply skill
 ├── followup/*.ts     # PR follow-up: gh reads (gh.ts), loop (followup.ts), review-feedback agent (agent.ts)
 ├── autopilot/*.ts    # judge agent → decideAction policy → reply / fix / ask / fyi; action log; 12:00 / 18:00 summary
 ├── assistant/*.ts    # DM chat assistant: read-only Jira/local tools + submit_answer with proposed actions
@@ -123,6 +124,9 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   `eslint`) run with `CHECK_ENV_KEYS` only — never pass the bot's env to commands that execute repo code.
 - Jira reply wording lives in the shared skill `<WORKSPACE_DIR>/.claude/skills/jira-reply/SKILL.md` (also used by
   Claude Code's `/jira-comment`). The drafter re-reads it on every draft; change tone rules there, not in code.
+  The bot only ever appends to its own section `## Learned from Sunny's edits` (`learn/learn.ts`), and only after the
+  owner clicks 「✅ 写进 skill」 on a proposal. Proposals come from comparing each draft's `aiText` with what was sent
+  (`editLog`); the model gets no tools, and needs `MIN_EDITS_TO_LEARN` edited drafts since the last proposal.
 - User-facing Slack text is Chinese; code, comments for APIs and commits are English-or-Chinese as
   already used in the file.
 - Commits: Conventional Commits, one-line subject, no `Co-Authored-By` / "Generated with" lines.

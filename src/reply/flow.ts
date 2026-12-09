@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { adfToText, textToAdf, type MentionMap } from '../jira/adf.js';
 import type { JiraClient } from '../jira/client.js';
 import type { ReplyDraftRecord, Store } from '../store.js';
+import { recordSend } from '../learn/learn.js';
 import { defaultReplyKind, type ReplyDrafter, type ReplyKind } from './draft.js';
 
 const TARGET_STATUS = 'In Progress';
@@ -119,7 +120,7 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
 
     async createDraft(key, text, ui) {
       const ref = await ui.post('✍️ 助手起草的回复');
-      const draft: ReplyDraftRecord = { kind: 'custom', text, ...ref };
+      const draft: ReplyDraftRecord = { kind: 'custom', text, aiText: text, ...ref };
       const prev = record(key)?.replyDraft;
       store.update((s) => {
         // 助手可能起草没跟踪过的任务：先建一条最小记录
@@ -158,7 +159,7 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
       const report = triage.reportFile ? await readReport(triage.reportFile).catch(() => '') : '';
       const comments = await recentComments(key);
       const text = await opts.drafter({ summary: triage, report, kind, comments });
-      const draft: ReplyDraftRecord = { kind, text, ...ref };
+      const draft: ReplyDraftRecord = { kind, text, aiText: text, ...ref };
       const prev = record(key)?.replyDraft;
       store.update((s) => {
         const rec = s.issues[key];
@@ -204,6 +205,7 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
         if (rec?.replyDraft) Object.assign(rec.replyDraft, { sentAt: new Date().toISOString(), commentUrl });
       });
       await ui.showDraft({ channel: d.channel, ts: d.ts }, draftOf(key), key);
+      recordSend(store, 'jira', d.aiText, d.text);
 
       if (d.kind !== 'fix') return `✅ 已发到 Jira ${commentUrl}`;
       const moved = await opts.jira.transitionTo(key, TARGET_STATUS);

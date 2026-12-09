@@ -16,6 +16,7 @@ import {
   slackDraftEditView,
   ASSISTANT_TRANSITION_ACTION,
   CREATE_TICKET_ACTION,
+  LEARN_ACTIONS,
   AUTOPILOT_OPTION_ACTION,
   decisionBlocks,
   type DecisionCard,
@@ -109,6 +110,14 @@ export async function postInThread(ref: MessageRef, text: string): Promise<Messa
   const res = await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, unfurl_links: false });
   if (!res.ts) throw new Error('发送线程消息失败：没有返回 ts');
   return { channel: ref.channel, ts: res.ts };
+}
+
+/** 私信根部发一条带按钮的消息 */
+export async function sendBlocks(text: string, blocks: KnownBlock[]): Promise<MessageRef> {
+  const channel = await ownerDm();
+  const res = await slackApp.client.chat.postMessage({ channel, text, blocks, unfurl_links: false });
+  if (!res.ts) throw new Error('发送消息失败：没有返回 ts');
+  return { channel, ts: res.ts };
 }
 
 /** 私信根部发一张自动驾驶决策卡 */
@@ -804,3 +813,37 @@ slackApp.action<BlockAction<ButtonAction>>(CREATE_TICKET_ACTION, async ({ ack, b
   }
   await client.chat.update({ channel, ts, text: result, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: result } }] });
 });
+
+// ---- 学到的回复规则：「✅ 写进 skill」/「🙈 不要」 ----
+let learnHandler: ((id: string, accept: boolean) => Promise<string>) | undefined;
+
+export function onLearnProposal(fn: (id: string, accept: boolean) => Promise<string>): void {
+  learnHandler = fn;
+}
+
+for (const [actionId, accept] of [[LEARN_ACTIONS.accept, true], [LEARN_ACTIONS.ignore, false]] as const) {
+  slackApp.action<BlockAction<ButtonAction>>(actionId, async ({ ack, body, action, client }) => {
+    await ack();
+    const channel = body.channel?.id;
+    const ts = body.message?.ts;
+    if (!channel || !ts) return;
+    if (body.user.id !== config.SLACK_OWNER_USER_ID) {
+      await client.chat.postEphemeral({ channel, user: body.user.id, text: '只有这个机器人的主人可以做决定。' });
+      return;
+    }
+    let id = '';
+    try {
+      id = (JSON.parse(action.value ?? '{}') as { id?: string }).id ?? '';
+    } catch {
+      /* 下面统一处理 */
+    }
+    if (!id) return;
+    let result: string;
+    try {
+      result = learnHandler ? await learnHandler(id, accept) : '学习功能没启用';
+    } catch (err) {
+      result = `❌ 没写成：${String(err).slice(0, 300)}`;
+    }
+    await client.chat.update({ channel, ts, text: result, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: result } }] });
+  });
+}

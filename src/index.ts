@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
@@ -31,7 +31,8 @@ import { adfToText } from './jira/adf.js';
 import { createSummaryJob, renderSummary } from './autopilot/summary.js';
 import { sweepCandidates } from './autopilot/sweep.js';
 import { isDueAt, shanghaiDate } from './digest/schedule.js';
-import { fixConfirmBlocks, ticketConfirmBlocks, transitionConfirmBlocks } from './slack/blocks.js';
+import { fixConfirmBlocks, learnProposalBlocks, ticketConfirmBlocks, transitionConfirmBlocks } from './slack/blocks.js';
+import { appendLearnedRules, editsSince, MIN_EDITS_TO_LEARN, proposeRules, recordSend } from './learn/learn.js';
 import type { AssistantAction } from './assistant/assistant.js';
 import { textToAdf } from './jira/adf.js';
 import {
@@ -43,6 +44,8 @@ import {
   onAssistantFix,
   onBotMentioned,
   onCreateTicket,
+  onLearnProposal,
+  sendBlocks,
   onOwnerMentioned,
   onSlackDraft,
   permalink,
@@ -445,6 +448,51 @@ async function postActions(actions: AssistantAction[], thread: MessageRef, chann
     else await postBlocksInThread(thread, `把 ${key} 改成 ${a.status}？`, transitionConfirmBlocks(key, a.status));
   }
 }
+
+// ---- 从你改过的草稿里学回复规范 ----
+const SKILL_FILE = join(config.WORKSPACE_DIR, '.claude', 'skills', 'jira-reply', 'SKILL.md');
+
+/** 攒够改过的草稿就让模型总结写法，发一张建议卡；返回给你看的一句话（发了卡片时为 undefined） */
+async function proposeLearnedRules(): Promise<string | undefined> {
+  if (!llm) return 'AI 未启用，学不了';
+  const blocked = budget.blockedReason();
+  if (blocked) return `💰 ${blocked}，这次没学`;
+  const st = store.get();
+  const edits = editsSince(st, st.learn?.lastProposalAt);
+  if (edits.length < MIN_EDITS_TO_LEARN) return `改过的草稿还不够（${edits.length} / ${MIN_EDITS_TO_LEARN} 条），先不总结`;
+  const skill = await readFile(SKILL_FILE, 'utf8').catch(() => '');
+  const rules = await proposeRules({ llm, model: currentModel('analysis'), edits, skill, onUsage: track('analysis') });
+  const at = new Date().toISOString();
+  store.update((s) => {
+    s.learn = { ...s.learn, lastProposalAt: at };
+  });
+  if (!rules.length) return `看了 ${edits.length} 条你改过的草稿，没发现反复出现的改法`;
+  const id = `l${Date.now().toString(36)}`;
+  store.update((s) => {
+    const all = ((s.learn ??= {}).proposals ??= {});
+    all[id] = { rules, at };
+    const ids = Object.keys(all);
+    for (const old of ids.slice(0, Math.max(0, ids.length - 20))) delete all[old];
+  });
+  await sendBlocks(`🧑‍🎓 从你改过的草稿里学到 ${rules.length} 条写法`, learnProposalBlocks(id, rules));
+  return undefined;
+}
+
+onLearnProposal(async (id, accept) => {
+  const p = store.get().learn?.proposals?.[id];
+  if (!p) return '这张建议卡已经过期了';
+  if (p.doneAt) return '这张卡已经处理过了';
+  const list = p.rules.map((r) => `• ${r}`).join('\n');
+  if (accept) await writeFile(SKILL_FILE, appendLearnedRules(await readFile(SKILL_FILE, 'utf8').catch(() => ''), p.rules));
+  store.update((s) => {
+    const x = s.learn?.proposals?.[id];
+    if (x) x.doneAt = new Date().toISOString();
+  });
+  log('#learn', '回复规范', 'fyi', accept ? `写进 skill：${p.rules.join('；').slice(0, 150)}` : '没采纳学到的写法');
+  return accept ? `✅ 已写进 jira-reply skill，以后的草稿按它写：\n${list}` : `🙈 没写进去：\n${list}`;
+});
+
+onCommand(/^(?:learn|学习)$/i, '`学习` 从你改过的草稿里总结写法，提议写进回复规范', async () => (await proposeLearnedRules()) ?? '');
 
 /** 助手建单只建在这个项目里 */
 const TICKET_PROJECT = 'B2C';
@@ -1047,6 +1095,7 @@ if (assistant) {
         const r = await assistant.ask({ question: `${from} 在 #${info.name} 说（@ 了 Sunny）：${text}`, history, issueKeys: keys, mode: 'draft' });
         draft.understanding = r.answer;
         draft.text = r.slackReply ?? '';
+        if (draft.text) draft.aiText = draft.text;
         actions = r.actions;
       } catch (err) {
         logger.error({ err, id }, '起草频道回复失败');
@@ -1169,6 +1218,7 @@ onSlackDraft({
       throw err;
     }
     await updateSlackDraft(store.get().slackDrafts![id]!);
+    recordSend(store, 'slack', d.aiText, d.text);
     log(`#${d.channelName}`, `回复了 ${d.from}`, 'reply', d.text.slice(0, 120), d.permalink);
     return '';
   },
