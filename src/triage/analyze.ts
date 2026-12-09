@@ -7,7 +7,7 @@ import { readOnlyTools, Workspace } from '../agent/tools.js';
 import { adfToText } from '../jira/adf.js';
 import { summarizeTrigger } from '../jira/changes.js';
 import type { IssueChangedEvent } from '../jira/watcher.js';
-import type { LlmClient, ToolSpec } from '../llm/types.js';
+import type { LlmClient, ToolSpec, Usage } from '../llm/types.js';
 import { logger } from '../logger.js';
 import type { TriageSummary } from '../types.js';
 
@@ -22,6 +22,8 @@ export interface AnalyzerOptions {
   displayBaseDir: string;
   limits: AgentLimits;
   now?: () => Date;
+  /** 每次分析结束后报告 token 用量（失败也报告） */
+  onUsage?: (usage: Usage) => void;
 }
 
 const submitSchema = z.object({
@@ -164,6 +166,7 @@ export function createAnalyzer(opts: AnalyzerOptions) {
       finish: { spec: SUBMIT_TOOL, parse: (input) => submitSchema.parse(input) },
       limits: opts.limits,
       onTurn: (turn, names) => logger.debug({ key: e.issue.key, turn, tools: names }, '分析中'),
+      onUsage: opts.onUsage,
     });
 
     const s = result.output;

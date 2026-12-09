@@ -30,6 +30,8 @@ export interface RunAgentOptions<T> {
   limits: AgentLimits;
   /** 每轮回调，用于记录进度 */
   onTurn?: (turn: number, toolNames: string[]) => void;
+  /** 结束时（成功或失败）回调一次累计用量 */
+  onUsage?: (usage: Usage) => void;
 }
 
 export interface AgentResult<T> {
@@ -53,6 +55,15 @@ export class AgentError extends Error {
 const isToolUse = (b: ContentBlock): b is ToolUseBlock => 'toolUse' in b;
 
 export async function runAgent<T>(opts: RunAgentOptions<T>): Promise<AgentResult<T>> {
+  let total = emptyUsage();
+  try {
+    return await runAgentInner(opts, (u) => (total = u));
+  } finally {
+    opts.onUsage?.(total);
+  }
+}
+
+async function runAgentInner<T>(opts: RunAgentOptions<T>, track: (usage: Usage) => void): Promise<AgentResult<T>> {
   const { llm, limits } = opts;
   const byName = new Map(opts.tools.map((t) => [t.spec.name, t]));
   const specs = [...opts.tools.map((t) => t.spec), opts.finish.spec];
@@ -76,6 +87,7 @@ export async function runAgent<T>(opts: RunAgentOptions<T>): Promise<AgentResult
       maxTokens: limits.maxTokensPerTurn,
     });
     usage = addUsage(usage, res.usage);
+    track(usage);
     messages.push(res.message);
 
     const uses = res.message.content.filter(isToolUse);

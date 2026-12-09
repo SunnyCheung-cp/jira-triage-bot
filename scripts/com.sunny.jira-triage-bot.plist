@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Sunny-Sherlock 常驻：登录后自动启动，崩溃后 30 秒内重启（正常退出不重启）。
+  安装：
+    cp scripts/com.sunny.jira-triage-bot.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sunny.jira-triage-bot.plist
+  重启：  launchctl kickstart -k gui/$(id -u)/com.sunny.jira-triage-bot
+  状态：  launchctl print gui/$(id -u)/com.sunny.jira-triage-bot | head -20
+  卸载：
+    launchctl bootout gui/$(id -u)/com.sunny.jira-triage-bot
+    rm ~/Library/LaunchAgents/com.sunny.jira-triage-bot.plist
+  日志：  tail -f data/logs/bot.log（启动脚本本身的报错在 /tmp/com.sunny.jira-triage-bot.err）
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.sunny.jira-triage-bot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/cpuser/Desktop/office/project/career/jira-triage-bot/scripts/start.sh</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/com.sunny.jira-triage-bot.out</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/com.sunny.jira-triage-bot.err</string>
+</dict>
+</plist>

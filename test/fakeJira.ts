@@ -24,6 +24,10 @@ export class FakeJira {
   transitions: { id: string; to: { name: string } }[] = [{ id: '21', to: { name: 'In Progress' } }];
   /** 设置后所有写请求都返回这个状态码 */
   failWrites?: number;
+  /** 设置后搜索接口返回这个状态码 */
+  failSearch?: number;
+  /** 像 Jira Cloud 一样：JQL 里出现不存在的 key 时返回 400 */
+  strictKeys = false;
 
   advance(minutes: number): void {
     this.now = new Date(this.now.getTime() + minutes * 60_000);
@@ -126,10 +130,23 @@ export class FakeJira {
     }
 
     if (url.pathname === '/rest/api/3/search/jql') {
+      if (this.failSearch) return json({ errorMessages: ['search failed'] }, this.failSearch);
       const jql = url.searchParams.get('jql') ?? '';
       let list = [...this.issues.values()].map((f) => f.issue).filter((i) => this.inScope(i));
       const keyMatch = /key = "([^"]+)"/.exec(jql);
+      if (keyMatch && this.strictKeys && !this.issues.has(keyMatch[1]!)) {
+        return json({ errorMessages: [`An issue with key '${keyMatch[1]}' does not exist for field 'key'.`] }, 400);
+      }
       if (keyMatch) list = list.filter((i) => i.key === keyMatch[1]);
+      const keyIn = /key in \(([^)]*)\)/.exec(jql);
+      if (keyIn) {
+        const keys = new Set(keyIn[1]!.split(',').map((k) => k.trim().replace(/"/g, '')));
+        const missing = [...keys].find((k) => !this.issues.has(k));
+        if (this.strictKeys && missing) {
+          return json({ errorMessages: [`An issue with key '${missing}' does not exist for field 'key'.`] }, 400);
+        }
+        list = list.filter((i) => keys.has(i.key));
+      }
       const upd = /updated >= -(\d+)m/.exec(jql);
       if (upd) {
         const since = this.now.getTime() - Number(upd[1]) * 60_000;

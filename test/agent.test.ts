@@ -8,6 +8,7 @@ import { runAgent } from '../src/agent/loop.js';
 import { readOnlyTools, ToolError, Workspace, type Tool } from '../src/agent/tools.js';
 import { fixTools } from '../src/agent/writeTools.js';
 import { BedrockClient } from '../src/llm/bedrock.js';
+import type { Usage } from '../src/llm/types.js';
 import { createAnalyzer, SUBMIT_TOOL } from '../src/triage/analyze.js';
 import { ALICE, FakeJira } from './fakeJira.js';
 import { ScriptedLlm, use } from './scriptedLlm.js';
@@ -166,6 +167,24 @@ describe('Agent 循环', () => {
   });
 });
 
+describe('runAgent onUsage', () => {
+  it('结束时回调一次用量，失败也回调', async () => {
+    const finish = { spec: SUBMIT_TOOL, parse: (x: unknown) => x };
+    const tools = readOnlyTools(new Workspace(makeWorkspace()));
+    const limits = { maxTurns: 3, maxInputTokens: 1e9, maxTokensPerTurn: 1 };
+
+    const ok: Usage[] = [];
+    await runAgent({ llm: new ScriptedLlm([[use('list_dir', {})], [use('submit_triage', {})]]), model: 'm', system: '', prompt: '', tools, finish, limits, onUsage: (u) => ok.push(u) });
+    assert.deepEqual(ok, [{ inputTokens: 2000, outputTokens: 200, cacheReadInputTokens: 1000, cacheWriteInputTokens: 0 }]);
+
+    const failed: Usage[] = [];
+    const looping = new ScriptedLlm(Array.from({ length: 5 }, () => [use('list_dir', {})]));
+    await assert.rejects(runAgent({ llm: looping, model: 'm', system: '', prompt: '', tools, finish, limits, onUsage: (u) => failed.push(u) }));
+    assert.equal(failed.length, 1);
+    assert.equal(failed[0]!.inputTokens, 3000);
+  });
+});
+
 describe('createAnalyzer', () => {
   it('提示词带上任务和工作区规则；结果映射成卡片并保存报告', async () => {
     const root = makeWorkspace();
@@ -174,6 +193,7 @@ describe('createAnalyzer', () => {
     const issue = fake.addIssue('B2C-9', { summary: '倒计时 NaN' });
     fake.comment('B2C-9', ALICE, 'iPhone 15 上复现');
     const llm = new ScriptedLlm([[use('submit_triage', SUBMISSION)]]);
+    const analyzerUsage: Usage[] = [];
     const analyze = createAnalyzer({
       llm,
       model: 'global.anthropic.claude-sonnet-5-5',
@@ -182,6 +202,7 @@ describe('createAnalyzer', () => {
       displayBaseDir: reports,
       limits: { maxTurns: 5, maxInputTokens: 1e9, maxTokensPerTurn: 1000 },
       now: () => new Date('2026-12-08T06:30:00Z'),
+      onUsage: (u) => analyzerUsage.push(u),
     });
 
     const summary = await analyze({
@@ -190,6 +211,8 @@ describe('createAnalyzer', () => {
       changes: [{ kind: 'comment', by: 'Alice', at: issue.fields.updated, detail: '新评论：iPhone 15 上复现' }],
       source: 'poll',
     });
+    assert.equal(analyzerUsage.length, 1);
+    assert.equal(analyzerUsage[0]!.inputTokens, 1000);
 
     const req = llm.requests[0]!;
     assert.match(req.system, /web-a 是主应用/);

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { runAgent, type AgentLimits } from '../agent/loop.js';
 import { isProtectedPath, Workspace } from '../agent/tools.js';
 import { fixTools } from '../agent/writeTools.js';
-import type { LlmClient } from '../llm/types.js';
+import type { LlmClient, Usage } from '../llm/types.js';
 import { logger } from '../logger.js';
 import type { ReplyFlow, ReplyUi } from '../reply/flow.js';
 import type { FixRecord, Store } from '../store.js';
@@ -49,6 +49,8 @@ export interface FixerOptions {
   /** gh 单独注入，测试里只替换它；默认 realExec */
   gh?: Exec;
   readReport?: (f: string) => Promise<string>;
+  /** 每次修复 Agent 运行结束后报告 token 用量（重试那次也算） */
+  onUsage?: (usage: Usage) => void;
 }
 
 interface CheckRun {
@@ -242,6 +244,7 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi)
             tools,
             finish: { spec: SUBMIT_FIX_TOOL, parse: parseSubmitFix },
             limits: o.limits,
+            onUsage: o.onUsage,
           })
         ).output;
 

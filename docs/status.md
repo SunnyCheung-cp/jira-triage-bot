@@ -11,7 +11,7 @@
 | M3 | AI 分析（只读 Agent）→ 分诊卡片 + 报告 | ✅ | ⏳ | **模型接入**：Bedrock 上的 Claude 受地区限制，要改接 Qwen 或 DeepSeek（见 [decisions.md #8](decisions.md)） |
 | M3.5 | 「回复」按钮：英文草稿 → 编辑 / 换模版 → 发 Jira 评论（需要修复时改 In Progress） | ✅ | ⏳ | 等 M1 和模型接入 |
 | M4 | 修复流程：worktree 建 fix 分支、改代码、typecheck + lint、push、开 PR、Jira 评论；满足门槛时自动修（`AUTO_FIX`，默认关） | ✅ | ⏳ | 等 M3 跑通；本机 `gh` 需登录 |
-| M5 | 每日 10:00 汇总、launchd 开机自启、停用桌面应用里的 `jira-triage-daily` 定时任务 | — | — | — |
+| M5 | 工作日 10:00 汇总（睡眠后补发、`汇总` 指令、用量统计）、launchd 开机自启、停用桌面应用里的 `jira-triage-daily` 定时任务 | ✅ | ⏳ | 等 M1；plist 需要你安装，旧定时任务需要你在桌面应用里停用 |
 | M6 | 加固：失败提醒、单次预算、日志整理 | — | — | — |
 
 ## 已准备好的东西

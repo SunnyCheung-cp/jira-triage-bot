@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { runAgent } from '../agent/loop.js';
-import type { LlmClient, ToolSpec } from '../llm/types.js';
+import type { LlmClient, ToolSpec, Usage } from '../llm/types.js';
 import type { Recommendation, TriageSummary } from '../types.js';
 
 export type ReplyKind = 'fix' | 'no_fix';
@@ -68,7 +68,7 @@ Rules:
 - kind=no_fix: explain why it doesn't need a fix. If the triage recommended deferring, explain why it's not being fixed now and when it would be revisited.
 - Base everything on the triage summary and report below; don't invent facts. Then call submit_reply.`;
 
-export function createReplyDrafter(opts: { llm: LlmClient; model: string }): ReplyDrafter {
+export function createReplyDrafter(opts: { llm: LlmClient; model: string; onUsage?: (usage: Usage) => void }): ReplyDrafter {
   return async ({ summary: s, report, kind }) => {
     const prompt = `kind: ${kind}
 
@@ -91,6 +91,7 @@ ${report.slice(0, 20_000) || '(not available)'}
       tools: [],
       finish: { spec: SUBMIT_REPLY_TOOL, parse: (input) => schema.parse(input) },
       limits: { maxTurns: 3, maxInputTokens: 200_000, maxTokensPerTurn: 2_000 },
+      onUsage: opts.onUsage,
     });
     return formatReply(kind, result.output);
   };

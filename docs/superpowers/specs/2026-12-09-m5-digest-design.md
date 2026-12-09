@@ -19,6 +19,7 @@
 - 末尾一行：自上次汇总以来 分析 N 次 · 修复 N 次 · 输入 / 输出 token。用量在分析、修复、回复草稿每次跑完后累加到 `state.json` 的 `digest` 计数，发完汇总清零。
 - 都为空：只发"今天没有待处理的任务 ✅"（用量行照发）。
 - 私信 `汇总`：立即发一次，不影响当天的自动汇总是否已发。
+- Jira 查询分批（每批 100 个 key）；某批因为已删除 / 看不到的 key 返回 400 时，这一批逐个查，仍 400 的当作已不存在。
 - Jira 查询失败：照样发，标注"Jira 查询失败，下面可能包含已关闭的任务"。
 - 常驻：`scripts/com.sunny.jira-triage-bot.plist`（`RunAtLoad`、`KeepAlive`）+ `scripts/start.sh`（设 PATH、建 `data/logs/`、`exec npx tsx src/index.ts`，输出追加到 `data/logs/bot.log`）。只提供文件和 README 命令，不替你安装。
 - 旧的 `jira-triage-daily`：在桌面应用里手动停用，README 写步骤。

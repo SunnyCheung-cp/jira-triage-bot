@@ -27,7 +27,7 @@ Jira Cloud ──(Automation: Send web request)──▶ ngrok 固定域名 ─�
                      │    ├─ 分析 Agent：只读（Read/Grep/Glob/git log）            │
                      │    └─ 修复 Agent：可编辑 + 受限 Bash（禁 push/reset 等）     │
                      │  状态：SQLite（任务、报告、决定、Slack 消息 ts）             │
-                     │  node-cron：10:00 汇总；启动时补抓漏掉的更新                │
+                     │  进程内每分钟检查：工作日 10:00 汇总；启动时补抓漏掉的更新    │
                      └───────────────┬────────────────────────────────────────────┘
                                      │ Slack Socket Mode（不需要公网地址）
                                      ▼
@@ -76,7 +76,7 @@ Jira Cloud ──(Automation: Send web request)──▶ ngrok 固定域名 ─�
 | M2 ✅ | 轮询（预留 webhook）+ Jira REST + 有效变化判断 + 去重 + 启动补抓 | 别人评论你的任务，5 分钟内收到提醒；自己的改动不提醒 |
 | M3 ✅（代码完成，待实测） | 分析 Agent（只读）+ Slack 报告 | 拿一个真实任务跑出报告，并且引用了具体的文件和行号 |
 | M4 ✅（代码完成，待实测） | 修复流程（worktree → 检查 → PR → Jira 评论）+ 自动修复门槛 | 手动点修复跑通一次：开出 PR、Jira 有评论、状态正确；`AUTO_FIX=true` 后满足门槛的任务自动跑 |
-| M5 | 10:00 汇总 + launchd 常驻 + 停用旧的定时任务 `jira-triage-daily` | 重启 Mac 后机器人自动在线 |
+| M5 ✅（代码完成，待实测） | 工作日 10:00 汇总（睡眠后补发）+ launchd 常驻 + 停用旧的定时任务 `jira-triage-daily` | 重启 Mac 后机器人自动在线；10:00 收到汇总 |
 | M6 | 加固：日志、重试、单次 token 预算上限、报错时私信通知我 | 故意让 Bedrock 报错，能收到提醒 |
 
 ## 5. 需要你准备的东西

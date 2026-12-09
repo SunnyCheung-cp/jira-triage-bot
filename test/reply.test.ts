@@ -56,7 +56,9 @@ describe('createReplyDrafter', () => {
 
   it('no_fix 草稿一段', async () => {
     const llm = new ScriptedLlm([[use('submit_reply', { reason: 'R' })]]);
-    const text = await createReplyDrafter({ llm, model: 'm' })({ summary: SUMMARY, report: '', kind: 'no_fix' });
+    let drafted = 0;
+    const text = await createReplyDrafter({ llm, model: 'm', onUsage: (u) => (drafted += u.inputTokens) })({ summary: SUMMARY, report: '', kind: 'no_fix' });
+    assert.equal(drafted, 1000);
     assert.equal(text, "## Why this doesn't need a fix\nR");
   });
 

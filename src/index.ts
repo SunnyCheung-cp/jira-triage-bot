@@ -2,6 +2,7 @@ import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { config, fixBases, jiraEnabled, llmEnabled } from './config.js';
+import { createDigest } from './digest/digest.js';
 import { realExec } from './fix/exec.js';
 import { evaluateAutoFix } from './fix/gate.js';
 import { createFixer, resetInterruptedFixes } from './fix/pipeline.js';
@@ -25,7 +26,7 @@ import {
   slackApp,
   type MessageRef,
 } from './slack/app.js';
-import { patchIssue, Store } from './store.js';
+import { patchIssue, recordUsage, Store } from './store.js';
 import type { Decision } from './types.js';
 import { createAnalyzer } from './triage/analyze.js';
 
@@ -64,13 +65,16 @@ const analyze = llm
         maxInputTokens: config.ANALYSIS_MAX_INPUT_TOKENS,
         maxTokensPerTurn: 8_000,
       },
+      onUsage: (u) => recordUsage(store, 'analysis', u),
     })
   : undefined;
 
 const replyFlow = createReplyFlow({
   store,
   jira,
-  drafter: llm ? createReplyDrafter({ llm, model: config.ANALYSIS_MODEL }) : undefined,
+  drafter: llm
+    ? createReplyDrafter({ llm, model: config.ANALYSIS_MODEL, onUsage: (u) => recordUsage(store, 'draft', u) })
+    : undefined,
 });
 
 /** 手动点「修复」时用被点那张卡片的线程（store 里可能已经是更新的卡片） */
@@ -100,8 +104,32 @@ const fixer = llm
         maxInputTokens: config.FIX_MAX_INPUT_TOKENS,
         maxTokensPerTurn: 16_000,
       },
+      onUsage: (u) => recordUsage(store, 'fix', u),
     })
   : undefined;
+
+/** 工作日 10:00 的待处理汇总；每分钟检查一次，Mac 睡眠错过后醒来补发 */
+const digest = createDigest({
+  store,
+  jira,
+  scopeJql: config.JIRA_SCOPE_JQL,
+  send: async (text) => {
+    await sendText(text);
+  },
+});
+let digestTimer: NodeJS.Timeout | undefined;
+
+function startDigest(): void {
+  const tick = () =>
+    void digest.maybeSend().catch((err: unknown) => logger.error({ err }, '发送每日汇总失败，下一分钟重试'));
+  tick();
+  digestTimer = setInterval(tick, 60_000);
+}
+
+onCommand(/^(?:digest|汇总)$/i, '`汇总` 立即发一次待处理汇总', async () => {
+  await digest.sendNow({ markSent: false });
+  return '✅ 已发送汇总（不影响今天 10:00 的自动汇总）';
+});
 
 /** 有效变化 → （有 Bedrock 时）AI 分析 → 分诊卡片；分析失败时退回普通提醒 */
 async function handleChange(e: IssueChangedEvent): Promise<void> {
@@ -263,12 +291,16 @@ async function main(): Promise<void> {
   const llmStatus = analyze ? `AI 分析：${config.ANALYSIS_MODEL.replace(/^.*anthropic\./, '')}` : 'AI 分析未启用';
   const fixStatus = fixer ? `自动修复：${config.AUTO_FIX ? '开' : '关（可手动点修复）'}` : '修复未启用';
   const interruptedNote = interrupted.length ? `\n⚠️ 上次修复被重启中断：${interrupted.join('、')}（私信「分析 KEY」出新卡片后再点「修复」，会先清理上次留下的 worktree）` : '';
-  await sendText(`🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus} · ${fixStatus}${interruptedNote}`);
+  await sendText(
+    `🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus} · ${fixStatus} · 每日汇总：工作日 10:00${interruptedNote}`,
+  );
+  startDigest();
 }
 
 const shutdown = async (signal: string) => {
   logger.info({ signal }, '正在关闭');
   watcher?.stop();
+  if (digestTimer) clearInterval(digestTimer);
   webhookServer?.close();
   await slackApp.stop().catch(() => undefined);
   process.exit(0);

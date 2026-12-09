@@ -10,7 +10,7 @@ Jira 分诊 Slack 机器人：Jira 任务更新 → AI 分析原因 / 修复方�
 - [x] **M2** Jira 轮询（预留 webhook）+ 有效变化判断 + 去重 + 启动补抓
 - [x] **M3** AI 分析（Bedrock Sonnet，只读工具）→ 分诊卡片 + 完整报告
 - [ ] M4 修复流程 → PR + Jira 评论；满足门槛时自动修（代码完成，待实测）
-- [ ] M5 每日 10:00 汇总 + launchd 常驻
+- [ ] M5 工作日 10:00 汇总 + launchd 常驻（代码完成，待实测）
 - [ ] M6 加固
 
 ## M1 上手
@@ -112,6 +112,35 @@ npm run demo            # 发一张示例分诊卡片
 - [ ] `AUTO_FIX=true` 重启后，满足门槛的任务卡片显示"🤖 符合自动修复条件，正在修复…"且没有按钮，自动跑完同样的流程
 - [ ] 检查不通过时（可以挑一个会引入类型错误的任务）：线程里写明停在「检查」、重试一次后仍未通过的错误和 worktree 位置；私信「分析 KEY」出新卡片后再点修复，会先清理旧 worktree
 - [ ] 修复中途重启机器人：上线消息提示上次修复中断，记录变成失败
+
+## M5 上手：每日汇总 + 开机自启
+
+**每日汇总：** 机器人每分钟检查一次，工作日（周一到周五）上海时间 10:00 之后、当天还没发过就私信一份汇总：🔔 等你决定 / 🛠 PR 等你合并 / ❌ 修复失败 / ⏸ 暂缓中，末尾是自上次汇总以来的分析、修复、草稿次数和 token 用量。Mac 睡眠错过 10:00 的话，醒来后补发，一天只发一次。私信 `汇总` 可以随时手动发一次（不算当天的自动汇总，也不清零用量）。发之前会查一次 Jira，去掉已关闭的任务；查询失败时照发并标注。
+
+**开机自启（launchd）：** 文件在 `scripts/`，需要你自己安装：
+
+```bash
+cp scripts/com.sunny.jira-triage-bot.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sunny.jira-triage-bot.plist
+# 重启：launchctl kickstart -k gui/$(id -u)/com.sunny.jira-triage-bot
+# 卸载：launchctl bootout gui/$(id -u)/com.sunny.jira-triage-bot && rm ~/Library/LaunchAgents/com.sunny.jira-triage-bot.plist
+tail -f data/logs/bot.log
+```
+
+- 登录后自动启动；崩溃后 30 秒内重启。正常退出（`launchctl bootout`、普通 `kill` 发的 SIGTERM）不会重启。
+- 由 launchd 启动时**只读 `.env`**，终端里 `export` 的变量不生效；`scripts/start.sh` 会设好 PATH（`node`、`npx`、`git`、`gh`）。
+- 装了 launchd 之后不要再另开 `npm start`，否则会有两个机器人同时连 Slack。
+
+**停用旧的定时任务：** 在 Claude 桌面应用里打开定时任务列表，找到 `jira-triage-daily`，关闭或删除它（机器人的每日汇总已经替代了它）。
+
+**M5 验收：**
+
+- [ ] 安装 plist 后不手动启动，私信里收到上线消息；`launchctl print gui/$(id -u)/com.sunny.jira-triage-bot` 显示 running
+- [ ] 重启 Mac、登录后机器人自动上线
+- [ ] 工作日 10:00 左右收到汇总；Mac 睡过 10:00 的话，醒来后一分钟内收到，同一天不再重复
+- [ ] 私信 `汇总` 立即收到一份
+- [ ] 模拟崩溃：`launchctl kill SIGKILL gui/$(id -u)/com.sunny.jira-triage-bot`，30 秒左右自动重启并发上线消息
+- [ ] 桌面应用里的 `jira-triage-daily` 已停用
 
 ## 命令
 

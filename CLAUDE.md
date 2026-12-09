@@ -10,7 +10,7 @@ current.
 
 Node 20+ · TypeScript (ESM, `NodeNext`, run with `tsx`, no build step) · `@slack/bolt` Socket Mode ·
 `zod` config · `pino` logs · own agent loop on the Bedrock Converse API (API-key auth, no AWS SDK, no
-Claude Agent SDK). Coming: `node-cron`. State is a JSON file, not SQLite (single user; revisit if that changes).
+Claude Agent SDK). No scheduler dependency: the digest is an in-process 60 s check. State is a JSON file, not SQLite (single user; revisit if that changes).
 
 ## Layout
 
@@ -38,12 +38,15 @@ src/
 ├── fix/checks.ts     # typecheck baseline vs after, ESLint on changed files
 ├── fix/prompts.ts    # fix prompts, submit_fix schema, PR body
 ├── fix/pipeline.ts   # worktree → agent → checks → commit → push → PR → Jira comment; resetInterruptedFixes
+├── digest/schedule.ts # pure: Shanghai date, isDigestDue (weekdays ≥ 10:00, once a day)
+├── digest/digest.ts  # digest groups + text, createDigest (maybeSend / sendNow)
 ├── triage/analyze.ts # prompts, submit_triage schema, report file, TriageSummary
 ├── reply/draft.ts    # English Jira reply drafts (submit_reply, fix / no_fix templates)
 ├── reply/flow.ts     # reply flow: draft → edit / switch → send comment (+ In Progress)
 ├── slack/app.ts      # Bolt app, owner DM, decision actions, onDecision()/onReply()/onCommand()
 ├── slack/blocks.ts   # Block Kit builders
 └── scripts/          # one-off scripts (demo card)
+scripts/              # launchd agent (com.sunny.jira-triage-bot.plist) + start.sh — the owner installs it
 test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mocks the model
 ```
 

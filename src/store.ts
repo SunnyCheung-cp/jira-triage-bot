@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { Usage } from './llm/types.js';
 import type { ReplyKind } from './reply/draft.js';
 import type { Decision, TriageSummary } from './types.js';
 
@@ -44,8 +45,20 @@ export interface ReplyDraftRecord {
   commentUrl?: string;
 }
 
+/** 每日汇总的状态，和自上次汇总以来的用量 */
+export interface DigestState {
+  lastSentDate?: string;
+  since?: string;
+  analyses: number;
+  fixes: number;
+  drafts: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
 export interface State {
   myAccountId?: string;
+  digest?: DigestState;
   /** 上次成功轮询的开始时间（ISO） */
   lastPollAt?: string;
   issues: Record<string, IssueRecord>;
@@ -97,5 +110,29 @@ export function patchIssue(
   store.update((s) => {
     const prev = s.issues[issue.key] ?? { updated: issue.fields.updated, summary: issue.fields.summary };
     s.issues[issue.key] = { ...prev, ...patch };
+  });
+}
+
+export type UsageKind = 'analysis' | 'fix' | 'draft';
+
+const COUNTER: Record<UsageKind, 'analyses' | 'fixes' | 'drafts'> = { analysis: 'analyses', fix: 'fixes', draft: 'drafts' };
+
+const emptyDigest = (): DigestState => ({ analyses: 0, fixes: 0, drafts: 0, inputTokens: 0, outputTokens: 0 });
+
+/** 一次 Agent 运行结束后累加用量（输入含缓存读写） */
+export function recordUsage(store: Store, kind: UsageKind, usage: Usage, now = new Date()): void {
+  store.update((s) => {
+    const d = (s.digest ??= emptyDigest());
+    d.since ??= now.toISOString();
+    d[COUNTER[kind]]++;
+    d.inputTokens += usage.inputTokens + usage.cacheReadInputTokens + usage.cacheWriteInputTokens;
+    d.outputTokens += usage.outputTokens;
+  });
+}
+
+/** 汇总发出后清零，从 now 开始重新计 */
+export function resetUsage(store: Store, now: Date): void {
+  store.update((s) => {
+    s.digest = { ...emptyDigest(), lastSentDate: s.digest?.lastSentDate, since: now.toISOString() };
   });
 }

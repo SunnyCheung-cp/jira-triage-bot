@@ -11,6 +11,7 @@ import { createReplyFlow, type ReplyUi } from '../src/reply/flow.js';
 import { Store, type FixRecord } from '../src/store.js';
 import type { TriageSummary } from '../src/types.js';
 import { FakeJira } from './fakeJira.js';
+import type { Usage } from '../src/llm/types.js';
 import { ScriptedLlm, use } from './scriptedLlm.js';
 import type { ContentBlock } from '../src/llm/types.js';
 
@@ -170,6 +171,7 @@ async function setup(o: SetupOpts = {}) {
       if (o.sayThrows?.(t)) throw new Error('slack down');
     },
   };
+  const usages: Usage[] = [];
   const fixer = createFixer({
     store,
     llm,
@@ -182,6 +184,7 @@ async function setup(o: SetupOpts = {}) {
     limits: { maxTurns: 10, maxInputTokens: 1_000_000, maxTokensPerTurn: 1000 },
     exec,
     gh,
+    onUsage: (u) => usages.push(u),
   });
 
   const comments = () => fake.issues.get(KEY)!.issue.fields.comment!.comments;
@@ -191,7 +194,7 @@ async function setup(o: SetupOpts = {}) {
     (await sh(root, '--git-dir', remote, 'for-each-ref', '--format=%(refname:short)', 'refs/heads')).split('\n').filter(Boolean);
   const wtDir = join(worktreesDir, KEY, REPO);
   const cleanup = () => rmSync(root, { recursive: true, force: true });
-  return { root, remote, repo, store, llm, says, ui, fixer, ghCalls, comments, status, fix, remoteBranches, wtDir, cleanup, tsc: () => tscCalls, lintCalls, repo2, remote2, worktreesDir };
+  return { usages, root, remote, repo, store, llm, says, ui, fixer, ghCalls, comments, status, fix, remoteBranches, wtDir, cleanup, tsc: () => tscCalls, lintCalls, repo2, remote2, worktreesDir };
 }
 
 describe('createFixer', () => {
@@ -299,6 +302,7 @@ describe('createFixer', () => {
     try {
       await t.fixer.fix(KEY, t.ui);
       assert.equal(t.llm.requests.length, 3, 'two agent runs');
+      assert.equal(t.usages.length, 2, 'usage reported for each agent run');
       assert.match(JSON.stringify(t.llm.requests[2]!.messages[0]), /did not pass the checks/);
       assert.equal(t.llm.requests[2]!.messages.length, 1, 'second run is a fresh conversation');
       assert.deepEqual(await t.remoteBranches(), ['main', 'release/x']);
