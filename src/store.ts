@@ -94,6 +94,8 @@ export interface State {
   myAccountId?: string;
   digest?: DigestState;
   budget?: BudgetState;
+  /** 私信「模型」切换的模型（优先于 .env 的 ANALYSIS_MODEL / FIX_MODEL） */
+  models?: Partial<Record<import('./llm/models.js').ModelRole, string>>;
   /** 自动驾驶的设置 */
   autopilot?: { paused?: boolean; realtime?: boolean; lastSummaryDate?: Partial<Record<'noon' | 'evening', string>>; lastSummaryAt?: string };
   /** 自动驾驶做过的每件事（总结用），最多 500 条 */

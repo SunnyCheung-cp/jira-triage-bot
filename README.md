@@ -157,6 +157,10 @@ tail -f data/logs/bot.log
 - [ ] 故意让 Bedrock 报错（例如临时改错 `AWS_BEARER_TOKEN_BEDROCK`）→ 卡片线程里收到分析失败的原因
 - [ ] `MODEL_PRICES` 写成非法 JSON → 启动时给出可读的配置错误
 
+## 模型
+
+分析和修复各用一个模型，可以用 Bedrock 上的 Claude 或 DeepSeek。**可设置的值和价格见 [docs/models.md](docs/models.md)。** 私信 `模型` 查看当前设置，`模型 分析 deepseek-chat` 切换（立即生效），`模型 重置` 恢复 `.env` 默认。用 DeepSeek 要在 `.env` 里填 `DEEPSEEK_API_KEY`，并按官网价格填 `MODEL_PRICES` 的 `deepseek`。
+
 ## 自动驾驶
 
 默认开（`AUTOPILOT=true`）。每个变化先由 AI 读懂（任务、评论、必要时读代码），再按规则处理：

@@ -197,3 +197,11 @@
 
 **代价：** 以你的名义自动发出的评论变多；每个变化多一次模型调用（计入每日预算）。总结里每条都带链接，方便抽查。
 
+---
+
+## 17. 支持 DeepSeek，模型按用途运行中切换
+
+**日期：** 2026-12-09
+
+**决定：** 新增 DeepSeek 接入（OpenAI 兼容格式，转换在 `llm/deepseek.ts`）。可选模型集中在 `llm/models.ts` 的 `MODELS`，文档 `docs/models.md`。分析 / 修复各自通过 `RoleClient` 按当前模型路由到 Bedrock 或 DeepSeek；私信「模型」切换，存 state、立即生效。DeepSeek 不内置价格，未填 `MODEL_PRICES.deepseek` 时按 Opus 估。修复默认保持 Opus。
+

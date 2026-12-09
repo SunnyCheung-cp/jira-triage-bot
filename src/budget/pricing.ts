@@ -24,6 +24,8 @@ const FAMILIES = Object.keys(DEFAULT_PRICES) as ModelFamily[];
 /** 按模型 id 里的系列名取价格；认不出的按 opus（偏贵，宁可早停） */
 export function priceFor(model: string, overrides: Record<string, Prices> = {}): Prices {
   const id = model.toLowerCase();
+  // DeepSeek 没有内置价格（价格常变）：填了 MODEL_PRICES.deepseek 就用它，否则按 Opus 估，宁可早停
+  if (id.includes('deepseek')) return overrides.deepseek ?? DEFAULT_PRICES.opus;
   const family = FAMILIES.find((f) => id.includes(f)) ?? 'opus';
   return overrides[family] ?? DEFAULT_PRICES[family];
 }
@@ -43,11 +45,11 @@ const priceSchema = z.object({
 });
 /** 只认四个系列名；写错的键报错，不能静默按官方价算 */
 const pricesSchema = z
-  .object({ sonnet: priceSchema, opus: priceSchema, haiku: priceSchema, fable: priceSchema })
+  .object({ sonnet: priceSchema, opus: priceSchema, haiku: priceSchema, fable: priceSchema, deepseek: priceSchema })
   .partial()
   .strict();
 
-/** 解析 MODEL_PRICES（JSON，键是 sonnet / opus / haiku / fable）；格式不对直接报错 */
+/** 解析 MODEL_PRICES（JSON，键是 sonnet / opus / haiku / fable / deepseek）；格式不对直接报错 */
 export function parseModelPrices(raw: string | undefined): Record<string, Prices> {
   if (!raw?.trim()) return {};
   try {

@@ -47,6 +47,10 @@ const schema = z.object({
   // M3+ Bedrock：用 API Key（Bearer）鉴权
   AWS_BEARER_TOKEN_BEDROCK: optional,
   AWS_REGION: optional,
+  /** DeepSeek 开放平台（OpenAI 兼容）；填了就能选 deepseek-chat */
+  DEEPSEEK_API_KEY: optional,
+  DEEPSEEK_BASE_URL: z.string().default('https://api.deepseek.com'),
+  /** 可选的值见 docs/models.md；运行中可用私信「模型」切换（存 state.json，优先于这里） */
   ANALYSIS_MODEL: z.string().default('global.anthropic.claude-sonnet-5-5'),
   FIX_MODEL: z.string().default('global.anthropic.claude-opus-5-5'),
   /** 单次分析的上限：轮数、累计输入 token（每轮会重发整段对话，开了缓存后大部分按缓存价计费） */
@@ -92,7 +96,9 @@ export const modelPrices = parseModelPrices(config.MODEL_PRICES);
 export type Config = typeof config;
 
 export const jiraEnabled = Boolean(config.JIRA_BASE_URL && config.JIRA_EMAIL && config.JIRA_API_TOKEN);
-export const llmEnabled = Boolean(config.AWS_BEARER_TOKEN_BEDROCK && config.AWS_REGION);
+export const bedrockEnabled = Boolean(config.AWS_BEARER_TOKEN_BEDROCK && config.AWS_REGION);
+export const deepseekEnabled = Boolean(config.DEEPSEEK_API_KEY);
+export const llmEnabled = bedrockEnabled || deepseekEnabled;
 
 /** 每个仓库的修复基础分支（FIX_BASE_<仓库名>），没配的仓库用 origin/HEAD */
 export const fixBases = parseFixBases(process.env);

@@ -33,6 +33,8 @@ src/
 ├── jira/webhook.ts   # optional receiver (TRIGGER_MODE=webhook)
 ├── llm/types.ts      # provider-neutral message/tool types (Converse-shaped)
 ├── llm/bedrock.ts    # Bedrock Converse client, prompt-cache points, retries
+├── llm/deepseek.ts   # DeepSeek (OpenAI-compatible chat/completions + function calling) client
+├── llm/models.ts     # MODELS catalog (keep docs/models.md in sync), providerOf, RoleClient routing per role
 ├── agent/tools.ts    # read-only tools + Workspace path guard
 ├── agent/loop.ts     # tool-use loop with turn/token limits and a finish tool
 ├── agent/writeTools.ts # fix-agent tools: edit_file / write_file (resolveForWrite deny list) + run_checks

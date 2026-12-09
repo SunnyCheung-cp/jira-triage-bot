@@ -13,7 +13,8 @@ import type { TriageSummary } from '../types.js';
 
 export interface AnalyzerOptions {
   llm: LlmClient;
-  model: string;
+  /** 传函数时每次分析取当前模型（卡片底部显示用） */
+  model: string | (() => string);
   /** CareerTakes 工作区根目录（不是 git 仓库，里面是多个仓库） */
   workspaceDir: string;
   /** 报告保存目录 */
@@ -157,9 +158,10 @@ export function createAnalyzer(opts: AnalyzerOptions) {
   return async function analyze(e: IssueChangedEvent): Promise<TriageSummary> {
     const started = Date.now();
     const system = await buildSystemPrompt(opts.workspaceDir);
+    const model = typeof opts.model === 'function' ? opts.model() : opts.model;
     const result = await runAgent({
       llm: opts.llm,
-      model: opts.model,
+      model,
       system,
       prompt: buildUserPrompt(e),
       tools,
@@ -172,7 +174,7 @@ export function createAnalyzer(opts: AnalyzerOptions) {
     const s = result.output;
     const u = result.usage;
     const seconds = Math.round((Date.now() - started) / 1000);
-    const meta = `${opts.model.replace(/^.*anthropic\./, '')} · ${result.turns} 轮 / ${result.toolCalls} 次工具 · 输入 ${formatTokens(
+    const meta = `${model.replace(/^.*anthropic\./, '')} · ${result.turns} 轮 / ${result.toolCalls} 次工具 · 输入 ${formatTokens(
       u.inputTokens + u.cacheReadInputTokens + u.cacheWriteInputTokens,
     )}（缓存 ${formatTokens(u.cacheReadInputTokens)}）/ 输出 ${formatTokens(u.outputTokens)} · ${seconds}s`;
 

@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
-import { config, fixBases, jiraEnabled, llmEnabled, modelPrices } from './config.js';
+import { bedrockEnabled, config, deepseekEnabled, fixBases, jiraEnabled, llmEnabled, modelPrices } from './config.js';
+import { DeepSeekClient } from './llm/deepseek.js';
+import { findModel, MODELS, PROVIDER_ENV, providerOf, RoleClient, type ModelRole } from './llm/models.js';
 import { createBudget } from './budget/budget.js';
 import { installCrashHandlers } from './crash.js';
 import { createDigest } from './digest/digest.js';
@@ -67,13 +69,21 @@ const proxiedFetch = ((input: string | URL, init?: RequestInit) =>
 let watcher: JiraWatcher | undefined;
 let webhookServer: Server | undefined;
 
-const llm = llmEnabled
+const bedrock = bedrockEnabled
   ? new BedrockClient({
       region: config.AWS_REGION!,
       apiKey: config.AWS_BEARER_TOKEN_BEDROCK!,
       fetchImpl: proxiedFetch,
     })
   : undefined;
+const deepseek = deepseekEnabled ? new DeepSeekClient({ apiKey: config.DEEPSEEK_API_KEY!, baseUrl: config.DEEPSEEK_BASE_URL }) : undefined;
+const llmClients = { ...(bedrock ? { bedrock } : {}), ...(deepseek ? { deepseek } : {}) };
+
+/** 每个用途当前用的模型：私信「模型」切换的优先，否则 .env */
+const currentModel = (role: ModelRole) => store.get().models?.[role] ?? (role === 'fix' ? config.FIX_MODEL : config.ANALYSIS_MODEL);
+/** 分析 / 回复 / 判断 / 对话用这个；修复用 fixLlm。按当前模型路由到 Bedrock 或 DeepSeek */
+const llm = llmEnabled ? new RoleClient(() => currentModel('analysis'), llmClients) : undefined;
+const fixLlm = llmEnabled ? new RoleClient(() => currentModel('fix'), llmClients) : undefined;
 
 const jira = jiraEnabled
   ? new JiraClient({ baseUrl: config.JIRA_BASE_URL!, email: config.JIRA_EMAIL!, apiToken: config.JIRA_API_TOKEN! })
@@ -86,7 +96,7 @@ const scope = () => effectiveScope(config.JIRA_SCOPE_JQL, store.get().release?.k
 const budget = createBudget({
   store,
   limitUsd: config.DAILY_BUDGET_USD,
-  models: { analysis: config.ANALYSIS_MODEL, fix: config.FIX_MODEL, draft: config.ANALYSIS_MODEL },
+  models: { analysis: () => currentModel('analysis'), fix: () => currentModel('fix'), draft: () => currentModel('analysis') },
   overrides: modelPrices,
   notify: async (text) => {
     await sendText(text);
@@ -102,7 +112,7 @@ const track = (kind: UsageKind) => (u: Usage) => {
 const analyze = llm
   ? createAnalyzer({
       llm,
-      model: config.ANALYSIS_MODEL,
+      model: () => currentModel('analysis'),
       workspaceDir: config.WORKSPACE_DIR,
       reportsDir: join(dataDir, 'reports'),
       displayBaseDir: process.cwd(),
@@ -141,10 +151,10 @@ function threadUi(key: string): ReplyUi {
   return replyUiAt(ref.channel, ref.ts);
 }
 
-const fixer = llm
+const fixer = fixLlm
   ? createFixer({
       store,
-      llm,
+      llm: fixLlm,
       model: config.FIX_MODEL,
       workspaceDir: config.WORKSPACE_DIR,
       worktreesDir: join(dataDir, 'worktrees'),
@@ -182,6 +192,59 @@ function startDigest(): void {
   tick();
   digestTimer = setInterval(tick, 60_000);
 }
+
+// ---- 模型：列表在 src/llm/models.ts，说明在 docs/models.md ----
+const ROLE_NAME: Record<ModelRole, string> = { analysis: '分析', fix: '修复' };
+const providerReady = (id: string) => {
+  const p = providerOf(id);
+  return p ? Boolean(llmClients[p as keyof typeof llmClients]) : false;
+};
+
+onCommand(/^(?:models?|模型)$/i, '`模型` 查看可选模型和当前设置', async () => {
+  const lines = (Object.keys(ROLE_NAME) as ModelRole[]).map((r) => {
+    const id = currentModel(r);
+    const from = store.get().models?.[r] ? '（私信切换的）' : '（.env 默认）';
+    return `• ${ROLE_NAME[r]}：\`${id}\` ${from}${providerReady(id) ? '' : ' ⚠️ 这个平台还没配置 Key'}`;
+  });
+  const list = MODELS.map(
+    (m) => `• \`${m.id}\` — ${m.label}（${m.provider === 'bedrock' ? 'Bedrock' : 'DeepSeek'}${llmClients[m.provider] ? ' ✅' : ` ❌ 需要 ${PROVIDER_ENV[m.provider]}`}）推荐：${m.recommended.map((r) => ROLE_NAME[r]).join(' / ')} · ${m.note}`,
+  );
+  return [
+    '*当前模型*',
+    ...lines,
+    '',
+    '*可选模型*',
+    ...list,
+    '',
+    '切换：`模型 分析 deepseek-chat` · `模型 修复 global.anthropic.claude-opus-5-5` · 恢复 .env 默认：`模型 重置`',
+  ].join('\n');
+});
+
+onCommand(/^(?:models?|模型)\s+(.+)$/i, '`模型 分析|修复 <ID>` 切换模型；`模型 重置` 恢复 .env 默认', async (args) => {
+  if (/^(重置|reset)$/i.test(args)) {
+    store.update((s) => {
+      delete s.models;
+    });
+    return `已恢复 .env 默认：分析 \`${currentModel('analysis')}\`，修复 \`${currentModel('fix')}\``;
+  }
+  const m = /^(分析|修复|analysis|fix)\s+(\S+)$/i.exec(args);
+  if (!m) return '格式：`模型 分析 deepseek-chat` 或 `模型 修复 <ID>`；发 `模型` 看可选列表';
+  const role: ModelRole = /^(修复|fix)$/i.test(m[1]!) ? 'fix' : 'analysis';
+  const id = m[2]!;
+  const provider = providerOf(id);
+  if (!provider) return `不认识 \`${id}\`。发 \`模型\` 看可选列表`;
+  if (!llmClients[provider as keyof typeof llmClients]) return `\`${id}\` 需要先在 .env 里配置 ${PROVIDER_ENV[provider]} 并重启`;
+  store.update((s) => {
+    (s.models ??= {})[role] = id;
+  });
+  const info = findModel(id);
+  const warn = !info
+    ? '\n⚠️ 不在推荐列表里（docs/models.md），能不能用取决于你的账号'
+    : !info.recommended.includes(role)
+      ? `\n⚠️ 不推荐用于${ROLE_NAME[role]}`
+      : '';
+  return `✅ ${ROLE_NAME[role]}模型改为 \`${id}\`，立即生效${warn}`;
+});
 
 onCommand(/^(?:digest|汇总)$/i, '`汇总` 立即发一次待处理汇总', async () => {
   await digest.sendNow({ markSent: false });
@@ -830,7 +893,9 @@ async function main(): Promise<void> {
   await slackApp.start();
   logger.info('Slack Socket Mode 已连接');
   const jiraStatus = setupJira();
-  const llmStatus = analyze ? `AI 分析：${config.ANALYSIS_MODEL.replace(/^.*anthropic\./, '')}` : 'AI 分析未启用';
+  const llmStatus = analyze
+    ? `模型：分析 ${currentModel('analysis').replace(/^.*anthropic\./, '')} / 修复 ${currentModel('fix').replace(/^.*anthropic\./, '')}`
+    : 'AI 未启用';
   const fixStatus = fixer
     ? `修复：${judge && config.AUTOPILOT ? '自动驾驶判断后自动修' : config.AUTO_FIX ? '自动' : '手动点修复'}`
     : '修复未启用';

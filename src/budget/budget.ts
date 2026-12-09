@@ -9,7 +9,8 @@ export interface BudgetOptions {
   /** 每日上限（美元），0 = 不限 */
   limitUsd: number;
   /** 每种用途用的模型，决定单价 */
-  models: Record<UsageKind, string>;
+  /** 传函数时每次记账都取当前模型（模型可以运行中切换） */
+  models: Record<UsageKind, string | (() => string)>;
   overrides?: Record<string, Prices>;
   notify: (text: string) => Promise<void>;
   now?: () => Date;
@@ -40,7 +41,8 @@ export function createBudget(o: BudgetOptions): Budget {
 
   return {
     record(kind, usage) {
-      const cost = costUsd(usage, priceFor(o.models[kind], o.overrides));
+      const m = o.models[kind];
+      const cost = costUsd(usage, priceFor(typeof m === 'function' ? m() : m, o.overrides));
       let crossed80 = false;
       let crossed100 = false;
       o.store.update((s) => {
