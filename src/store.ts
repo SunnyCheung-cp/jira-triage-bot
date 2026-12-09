@@ -184,6 +184,8 @@ export interface State {
     lastSummaryAt?: string;
     /** 上次自动「扫一遍」的日期（工作日 9:30 一次） */
     lastSweepDate?: string;
+    /** 上次发周复盘的时间（每周五 18:00 一次） */
+    lastWeeklyAt?: string;
   };
   /** 自动驾驶做过的每件事（总结用），最多 500 条 */
   autopilotLog?: AutopilotLogEntry[];

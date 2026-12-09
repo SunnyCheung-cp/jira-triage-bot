@@ -28,7 +28,7 @@ src/
 ├── release/board.ts  # release board text grouped by workflow status
 ├── learn/learn.ts    # edit log (AI draft vs sent), rule proposals, append to the jira-reply skill
 ├── followup/*.ts     # PR follow-up: gh reads (gh.ts), loop (followup.ts), review-feedback agent (agent.ts)
-├── autopilot/*.ts    # judge agent → decideAction policy → reply / fix / ask / fyi; action log; 12:00 / 18:00 summary
+├── autopilot/*.ts    # judge agent → decideAction policy → reply / fix / ask / fyi; action log; 12:00 / 18:00 summary; Friday 18:00 weekly review (weekly.ts)
 ├── assistant/*.ts    # DM chat assistant: read-only Jira/local tools + submit_answer with proposed actions
 ├── jira/scope.ts     # effectiveScope: base JQL OR children of the watched release (`监控 KEY`)
 ├── jira/watcher.ts   # poll loop, baseline, catch-up, triggerIssue(), enqueueJob() (same serial queue)

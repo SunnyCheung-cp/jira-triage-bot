@@ -30,6 +30,7 @@ import { appendLog, decideAction, repliesToday, resolveOption, type JudgeOption,
 import { adfToText } from './jira/adf.js';
 import { createSummaryJob, renderSummary } from './autopilot/summary.js';
 import { sweepCandidates } from './autopilot/sweep.js';
+import { isWeeklyDue, renderWeekly } from './autopilot/weekly.js';
 import { isDueAt, shanghaiDate } from './digest/schedule.js';
 import { fixConfirmBlocks, learnProposalBlocks, ticketConfirmBlocks, transitionConfirmBlocks } from './slack/blocks.js';
 import { appendLearnedRules, editsSince, MIN_EDITS_TO_LEARN, proposeRules, recordSend } from './learn/learn.js';
@@ -225,6 +226,18 @@ function startDigest(): void {
         (s.autopilot ??= {}).lastSweepDate = shanghaiDate(new Date());
       });
       queueSweep('每日 9:30 扫一遍');
+    }
+    // 每周五 18:00 周复盘（周末醒来补发）；第一次启动只记个起点，不马上发
+    const lastWeekly = store.get().autopilot?.lastWeeklyAt;
+    if (!lastWeekly) {
+      store.update((s) => {
+        (s.autopilot ??= {}).lastWeeklyAt = new Date().toISOString();
+      });
+    } else if (isWeeklyDue(new Date(), lastWeekly)) {
+      store.update((s) => {
+        (s.autopilot ??= {}).lastWeeklyAt = new Date().toISOString();
+      });
+      void sendWeekly(true).catch((err: unknown) => logger.error({ err }, '发送周复盘失败'));
     }
   };
   tick();
@@ -492,6 +505,19 @@ onLearnProposal(async (id, accept) => {
   return accept ? `✅ 已写进 jira-reply skill，以后的草稿按它写：\n${list}` : `🙈 没写进去：\n${list}`;
 });
 
+/** 周复盘；scheduled 时顺便学一次回复规范（改过的草稿不够就不提） */
+async function sendWeekly(scheduled: boolean): Promise<void> {
+  await sendText(renderWeekly(store.get(), new Date(), { issueUrl: (k) => jira?.issueUrl(k) ?? k }));
+  if (!scheduled) return;
+  const note = await proposeLearnedRules().catch((err: unknown) => `学回复规范失败：${String(err).slice(0, 200)}`);
+  if (note?.startsWith('学回复规范失败')) await sendText(`⚠️ ${note}`);
+}
+
+onCommand(/^(?:review|复盘|周报)$/i, '`复盘` 立即发一份最近 7 天的周复盘', async () => {
+  await sendWeekly(false);
+  return '';
+});
+
 onCommand(/^(?:learn|学习)$/i, '`学习` 从你改过的草稿里总结写法，提议写进回复规范', async () => (await proposeLearnedRules()) ?? '');
 
 /** 助手建单只建在这个项目里 */
@@ -653,6 +679,8 @@ async function autopilotFix(e: IssueChangedEvent, plan: JudgePlan): Promise<void
 /** QA 打回：旧修复归档（可以重修），并且不等总结、马上提醒你 */
 async function onBounce(e: IssueChangedEvent, notify: boolean): Promise<void> {
   if (!isBounce(e.changes)) return;
+  const status = e.changes.find((c) => c.kind === 'field' && c.field === 'status');
+  log(e.issue.key, e.issue.fields.summary, 'fyi', `🔁 QA 打回：${status?.detail ?? ''}`);
   store.update((s) => {
     const rec = s.issues[e.issue.key];
     if (rec) s.issues[e.issue.key] = archiveFix(rec);
