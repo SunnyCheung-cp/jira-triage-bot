@@ -1,5 +1,7 @@
 import { App, LogLevel, type BlockAction, type ButtonAction, type webApi } from '@slack/bolt';
 import type { KnownBlock } from '@slack/types';
+import type { SlackDraft } from '../store.js';
+import { mentionsUser } from './channel.js';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import { DECISION_LABEL, type Decision, type TriageSummary } from '../types.js';
@@ -8,6 +10,10 @@ import {
   ACTION_IDS,
   changeNoticeBlocks,
   ASSISTANT_FIX_ACTION,
+  SLACK_DRAFT_ACTIONS,
+  SLACK_DRAFT_EDIT_VIEW,
+  slackDraftBlocks,
+  slackDraftEditView,
   ASSISTANT_TRANSITION_ACTION,
   AUTOPILOT_OPTION_ACTION,
   decisionBlocks,
@@ -449,7 +455,155 @@ onCommand(/^(?:help|帮助)$/i, '`帮助` 列出所有指令', async () =>
   `可用指令：\n${commands.map((c) => `• ${c.usage}`).join('\n')}\n\n其他任何话都会交给助手回答（在线程里回复就是接着聊）。`,
 );
 
+export interface ChannelMessage {
+  channel: string;
+  /** 原消息 ts */
+  ts: string;
+  /** 回复发在这个线程里 */
+  threadTs: string;
+  user: string;
+  text: string;
+}
+let ownerMentionHandler: ((m: ChannelMessage) => Promise<void>) | undefined;
+/** 频道里有别人的消息 @ 了你 */
+export function onOwnerMentioned(fn: (m: ChannelMessage) => Promise<void>): void {
+  ownerMentionHandler = fn;
+}
+let botMentionHandler: ((m: ChannelMessage) => Promise<void>) | undefined;
+/** 频道里有人 @ 了机器人 */
+export function onBotMentioned(fn: (m: ChannelMessage) => Promise<void>): void {
+  botMentionHandler = fn;
+}
+
+slackApp.event('app_mention', async ({ event }) => {
+  if (!event.user || !event.text || 'bot_id' in event) return;
+  const m: ChannelMessage = { channel: event.channel, ts: event.ts, threadTs: event.thread_ts ?? event.ts, user: event.user, text: event.text };
+  try {
+    await botMentionHandler?.(m);
+  } catch (err) {
+    logger.error({ err }, '回答频道提问出错');
+  }
+});
+
+/** 频道里的普通消息：只关心别人 @ 了你（@ 机器人的走 app_mention） */
+async function handleChannelMessage(message: Record<string, unknown>): Promise<void> {
+  const user = message.user as string | undefined;
+  const text = message.text as string | undefined;
+  if (!user || !text || message.bot_id || message.subtype) return;
+  if (user === config.SLACK_OWNER_USER_ID || !mentionsUser(text, config.SLACK_OWNER_USER_ID)) return;
+  const ts = message.ts as string;
+  const m: ChannelMessage = { channel: message.channel as string, ts, threadTs: (message.thread_ts as string | undefined) ?? ts, user, text };
+  try {
+    await ownerMentionHandler?.(m);
+  } catch (err) {
+    logger.error({ err }, '处理频道里 @ 你的消息出错');
+  }
+}
+
+/** 名字 / 频道名查不到时退回 Slack 的 <@U…> / 频道 id */
+export async function displayName(userId: string): Promise<string> {
+  try {
+    const r = await slackApp.client.users.info({ user: userId });
+    return r.user?.profile?.real_name || r.user?.real_name || r.user?.name || `<@${userId}>`;
+  } catch {
+    return `<@${userId}>`;
+  }
+}
+export async function channelName(channel: string): Promise<string> {
+  try {
+    return (await slackApp.client.conversations.info({ channel })).channel?.name ?? channel;
+  } catch {
+    return channel;
+  }
+}
+export async function permalink(channel: string, ts: string): Promise<string | undefined> {
+  try {
+    return (await slackApp.client.chat.getPermalink({ channel, message_ts: ts })).permalink;
+  } catch {
+    return undefined;
+  }
+}
+/** 频道线程里最近的消息（纯文本），给助手做上下文 */
+export async function channelThread(channel: string, threadTs: string, exceptTs: string): Promise<{ role: 'user' | 'assistant'; text: string }[]> {
+  try {
+    const res = await slackApp.client.conversations.replies({ channel, ts: threadTs, limit: 50 });
+    return (res.messages ?? [])
+      .filter((m) => m.ts !== exceptTs && m.text)
+      .slice(-20)
+      .map((m) => ({ role: m.bot_id ? ('assistant' as const) : ('user' as const), text: `${m.user ? `<@${m.user}>` : ''} ${m.text}` }));
+  } catch {
+    return [];
+  }
+}
+export async function postInChannelThread(channel: string, threadTs: string, text: string): Promise<MessageRef> {
+  const res = await slackApp.client.chat.postMessage({ channel, thread_ts: threadTs, text, unfurl_links: false });
+  if (!res.ts) throw new Error('发到频道失败：没有返回 ts');
+  return { channel, ts: res.ts };
+}
+/** 私信里发一张频道草稿卡 */
+export async function postSlackDraft(d: SlackDraft): Promise<MessageRef> {
+  const channel = await ownerDm();
+  const res = await slackApp.client.chat.postMessage({ channel, text: `📣 ${d.from} @ 了你：${d.original.slice(0, 150)}`, blocks: slackDraftBlocks(d), unfurl_links: false });
+  if (!res.ts) throw new Error('发送草稿卡失败：没有返回 ts');
+  return { channel, ts: res.ts };
+}
+export async function updateSlackDraft(d: SlackDraft): Promise<void> {
+  if (!d.card) return;
+  await slackApp.client.chat.update({ ...d.card, text: `📣 ${d.from} @ 了你`, blocks: slackDraftBlocks(d) });
+}
+
+export interface SlackDraftHandlers {
+  /** 发出草稿；返回结果文字 */
+  send(id: string): Promise<string>;
+  ignore(id: string): Promise<void>;
+  text(id: string): string | undefined;
+  saveEdit(id: string, text: string): Promise<void>;
+}
+let draftHandlers: SlackDraftHandlers | undefined;
+export function onSlackDraft(h: SlackDraftHandlers): void {
+  draftHandlers = h;
+}
+
+const draftButton = (actionId: string, run: (id: string, args: { trigger_id: string; channel: string; ts: string }) => Promise<void>) =>
+  slackApp.action<BlockAction<ButtonAction>>(actionId, async ({ ack, body, action, client }) => {
+    await ack();
+    if (body.user.id !== config.SLACK_OWNER_USER_ID) return;
+    const id = (JSON.parse(action.value ?? '{}') as { id?: string }).id;
+    const channel = body.channel?.id;
+    const ts = body.message?.ts;
+    if (!id || !channel || !ts || !draftHandlers) return;
+    try {
+      await run(id, { trigger_id: body.trigger_id, channel, ts });
+    } catch (err) {
+      logger.error({ err, id }, '处理频道草稿按钮出错');
+      await client.chat.postMessage({ channel, thread_ts: ts, text: `❌ ${String(err).slice(0, 300)}` });
+    }
+  });
+draftButton(SLACK_DRAFT_ACTIONS.send, async (id, { channel, ts }) => {
+  const result = await draftHandlers!.send(id);
+  if (result) await slackApp.client.chat.postMessage({ channel, thread_ts: ts, text: result });
+});
+draftButton(SLACK_DRAFT_ACTIONS.ignore, async (id) => draftHandlers!.ignore(id));
+draftButton(SLACK_DRAFT_ACTIONS.edit, async (id, { trigger_id }) => {
+  const text = draftHandlers!.text(id);
+  if (text === undefined) return;
+  await slackApp.client.views.open({ trigger_id, view: slackDraftEditView(id, text) });
+});
+slackApp.view(SLACK_DRAFT_EDIT_VIEW, async ({ ack, body, view }) => {
+  if (body.user.id !== config.SLACK_OWNER_USER_ID) return ack();
+  const text = view.state.values.draft?.text?.value ?? '';
+  if (!text.trim()) return ack({ response_action: 'errors', errors: { draft: '内容不能为空' } });
+  await ack();
+  await draftHandlers?.saveEdit(view.private_metadata, text).catch((err: unknown) => logger.error({ err }, '保存频道草稿失败'));
+});
+
 slackApp.message(async ({ message, say }) => {
+  // 频道里的消息只用来发现"别人 @ 了你"；指令和对话只在你和机器人的私信里
+  const channelType = (message as { channel_type?: string }).channel_type;
+  if (channelType && channelType !== 'im') {
+    await handleChannelMessage(message as unknown as Record<string, unknown>);
+    return;
+  }
   if (!('user' in message) || message.user !== config.SLACK_OWNER_USER_ID) return;
   if (!('text' in message) || !message.text) return;
   const threadTs = 'thread_ts' in message ? (message.thread_ts as string | undefined) : undefined;

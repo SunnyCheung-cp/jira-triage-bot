@@ -76,7 +76,10 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   (Jira answers `400 INVALID_INPUT` otherwise). `FakeJira` doesn't validate ADF, so cover new ADF shapes with a
   unit test on `textToAdf`'s output.
 - Import Block Kit types from `@slack/types` (Bolt does not re-export `KnownBlock`).
-- Only `SLACK_OWNER_USER_ID` may trigger actions; non-owners get an ephemeral refusal.
+- Only `SLACK_OWNER_USER_ID` may trigger actions; non-owners get an ephemeral refusal. Commands and chat only run in the
+  owner's DM (`channel_type === 'im'`) — channel messages are only scanned for "someone @-mentioned the owner".
+- Channel answers (`app_mention`, assistant mode `colleague`) are read-only: actions are always dropped, and the prompt
+  forbids commitments on the owner's behalf. Drafts for messages that @ the owner are only posted after the owner clicks.
 - Secrets live only in `.env` (git-ignored); add every new variable to `.env.example` and `config.ts`.
 - Safety contract for the fix agent (M4): the model only gets read-only tools plus `edit_file` /
   `write_file` / `run_checks` inside `<DATA_DIR>/worktrees/<KEY>/`. It cannot push, run any git write

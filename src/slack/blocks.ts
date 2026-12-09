@@ -1,7 +1,7 @@
 import type { KnownBlock, ModalView } from '@slack/types';
 import { REPLY_KIND_LABEL } from '../reply/draft.js';
 import type { JudgePlan } from '../autopilot/policy.js';
-import type { ReplyDraftRecord } from '../store.js';
+import type { ReplyDraftRecord, SlackDraft } from '../store.js';
 import { DECISION_LABEL, type Decision, type TriageSummary } from '../types.js';
 
 export const ACTION_IDS: Record<Decision, string> = {
@@ -60,6 +60,54 @@ export function decisionBlocks(d: DecisionCard): KnownBlock[] {
 }
 
 const escapeText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** 频道里有人 @ 你时的草稿卡片按钮 */
+export const SLACK_DRAFT_ACTIONS = { send: 'slack_draft_send', edit: 'slack_draft_edit', ignore: 'slack_draft_ignore' } as const;
+export const SLACK_DRAFT_EDIT_VIEW = 'slack_draft_edit_view';
+
+export function slackDraftBlocks(d: SlackDraft): KnownBlock[] {
+  const quote = (t: string) => `>${escapeText(t).replace(/\n/g, '\n>')}`;
+  const where = d.permalink ? `<${d.permalink}|#${escapeText(d.channelName)}>` : `#${escapeText(d.channelName)}`;
+  const blocks: KnownBlock[] = [
+    // from 拿不到名字时是 Slack 的 <@U…>，直接用（Slack 会显示成名字）
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`📣 *${/^<@[A-Z0-9]+>$/.test(d.from) ? d.from : escapeText(d.from)}* 在 ${where} @ 了你\n${quote(d.original.slice(0, 1500))}`) } },
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`*我的理解：* ${escapeText(d.understanding)}\n*建议回复：*\n${quote(d.text)}`) } },
+  ];
+  if (d.sentAt || d.ignoredAt) {
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: d.sentAt ? `✅ 已发到线程 · ${formatAt(d.sentAt)}` : '🙈 已忽略' }] });
+    return blocks;
+  }
+  const value = JSON.stringify({ id: d.id });
+  blocks.push({
+    type: 'actions',
+    block_id: 'slack_draft',
+    elements: [
+      { type: 'button', action_id: SLACK_DRAFT_ACTIONS.send, text: { type: 'plain_text', text: '📤 发到线程' }, style: 'primary', value },
+      { type: 'button', action_id: SLACK_DRAFT_ACTIONS.edit, text: { type: 'plain_text', text: '✏️ 编辑' }, value },
+      { type: 'button', action_id: SLACK_DRAFT_ACTIONS.ignore, text: { type: 'plain_text', text: '🙈 忽略' }, value },
+    ],
+  });
+  return blocks;
+}
+
+export function slackDraftEditView(id: string, text: string): ModalView {
+  return {
+    type: 'modal',
+    callback_id: SLACK_DRAFT_EDIT_VIEW,
+    private_metadata: id,
+    title: { type: 'plain_text', text: '编辑回复' },
+    submit: { type: 'plain_text', text: '保存' },
+    close: { type: 'plain_text', text: '取消' },
+    blocks: [
+      {
+        type: 'input',
+        block_id: 'draft',
+        label: { type: 'plain_text', text: '发到频道线程的内容' },
+        element: { type: 'plain_text_input', action_id: 'text', multiline: true, initial_value: text.slice(0, 3000), max_length: 3000 },
+      },
+    ],
+  };
+}
 
 /** 助手提议修复时的确认按钮 */
 export const ASSISTANT_FIX_ACTION = 'assistant_fix';

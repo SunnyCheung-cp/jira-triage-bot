@@ -32,7 +32,9 @@ export function renderSummary(log: AutopilotLogEntry[], o: SummaryOptions): stri
     lines.push('', `*${g.title}（${items.length}）*`);
     for (const e of items.slice(0, MAX_PER_GROUP)) {
       const link = e.url && g.link ? ` · <${e.url}|${g.link}>` : '';
-      lines.push(`• <${o.issueUrl(e.key)}|${e.key}> ${escapeText(e.title)} — ${escapeText(e.text)}${link}`);
+      // 频道消息的记录（key 以 # 开头）没有 Jira 链接
+      const head = e.key.startsWith('#') ? escapeText(e.key) : `<${o.issueUrl(e.key)}|${e.key}>`;
+      lines.push(`• ${head} ${escapeText(e.title)} — ${escapeText(e.text)}${link}`);
     }
     if (items.length > MAX_PER_GROUP) lines.push(`…还有 ${items.length - MAX_PER_GROUP} 条`);
   }

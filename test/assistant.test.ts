@@ -70,6 +70,20 @@ describe('createAssistant', () => {
     assert.match(t.llm.requests[0]!.system, /修复/);
   });
 
+  it('起草模式：给出对原消息的理解和一条 Slack 回复草稿', async () => {
+    const t = setup([[use('submit_answer', { answer: '他要你开 release 分支', slack_reply: "Sure, I'll do it today." })]]);
+    const r = await t.assistant.ask({ question: 'Vishal: create a release branch?', history: [], issueKeys: [], mode: 'draft' });
+    assert.equal(r.slackReply, "Sure, I'll do it today.");
+    assert.match(t.llm.requests[0]!.system, /起草/);
+  });
+
+  it('回答同事时不带任何动作，提示词要求不替 Sunny 表态', async () => {
+    const t = setup([[use('submit_answer', { answer: 'B2C-1 在 STG', actions: [{ type: 'transition', issueKey: 'B2C-1', status: 'Closed' }] })]]);
+    const r = await t.assistant.ask({ question: 'B2C-1 怎么样了', history: [], issueKeys: [], mode: 'colleague' });
+    assert.deepEqual(r.actions, [], '同事问的问题不执行任何写操作');
+    assert.match(t.llm.requests[0]!.system, /不替 Sunny 表态/);
+  });
+
   it('动作格式不对会被拒绝', async () => {
     const t = setup([
       [use('submit_answer', { answer: 'x', actions: [{ type: 'delete', issueKey: 'B2C-1' }] })],

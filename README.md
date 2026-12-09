@@ -157,6 +157,17 @@ tail -f data/logs/bot.log
 - [ ] 故意让 Bedrock 报错（例如临时改错 `AWS_BEARER_TOKEN_BEDROCK`）→ 卡片线程里收到分析失败的原因
 - [ ] `MODEL_PRICES` 写成非法 JSON → 启动时给出可读的配置错误
 
+## 频道：帮你回复 @ 你的消息、回答同事的提问
+
+把机器人拉进频道（频道里 `/invite @sunny-sherlock`）后：
+
+- **有人 @ 你：** 机器人读这条消息和线程上下文（必要时查 Jira / 代码），私信你一张卡片——谁在哪个频道说了什么、它的理解、建议回复，按钮「📤 发到线程 / ✏️ 编辑 / 🙈 忽略」。发出去是机器人的身份，不加前缀。需要动手的（修复、Jira 评论、改状态）照常附确认按钮。也会进 12:00 / 18:00 总结。
+- **有人 @ 机器人：** 机器人在线程里直接回答（任务状态、谁在做、有没有 PR、release 进度），**只读、不替你表态**，任何写操作都不做；同一线程最多主动回答 5 次。
+- 指令和对话只在你和机器人的私信里生效，你在频道里说的话不会被当成指令。
+- 看不到别人和你之间的私信（机器人不在里面），只能看到它被拉进去的频道。
+
+**需要先更新 Slack App：** 把 `slack-app-manifest.yml` 粘到 api.slack.com 这个 App 的 *App Manifest* 里保存，然后 *Reinstall to Workspace*（新增了 `app_mentions:read`、`channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read` 和 `message.channels` / `message.groups` / `app_mention` 事件，公司 workspace 可能要管理员审批）。
+
 ## 模型
 
 分析和修复各用一个模型，可以用 Bedrock 上的 Claude 或 DeepSeek。**可设置的值和价格见 [docs/models.md](docs/models.md)。** 私信 `模型` 查看当前设置，`模型 分析 deepseek-chat` 切换（立即生效），`模型 重置` 恢复 `.env` 默认。用 DeepSeek 要在 `.env` 里填 `DEEPSEEK_API_KEY`，并按官网价格填 `MODEL_PRICES` 的 `deepseek`。

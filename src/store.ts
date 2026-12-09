@@ -49,6 +49,25 @@ export interface IssueRecord {
   fix?: FixRecord;
 }
 
+export interface SlackDraft {
+  id: string;
+  channel: string;
+  channelName: string;
+  /** 回复发在这个线程里（原消息就是根时等于原消息 ts） */
+  threadTs: string;
+  from: string;
+  original: string;
+  /** 机器人对原消息的理解（中文） */
+  understanding: string;
+  /** 草稿（和原消息同语言） */
+  text: string;
+  permalink?: string;
+  /** 私信里那张卡片 */
+  card?: { channel: string; ts: string };
+  sentAt?: string;
+  ignoredAt?: string;
+}
+
 export interface AutopilotLogEntry {
   at: string;
   key: string;
@@ -96,6 +115,10 @@ export interface State {
   myAccountId?: string;
   digest?: DigestState;
   budget?: BudgetState;
+  /** 频道里有人 @ 你时起草的回复，键是 `频道:消息ts` */
+  slackDrafts?: Record<string, SlackDraft>;
+  /** 机器人在每个频道线程里主动回答的次数（防刷屏），键是 `频道:线程ts` */
+  botAnswers?: Record<string, number>;
   /** 私信「模型」切换的模型（优先于 .env 的 ANALYSIS_MODEL / FIX_MODEL） */
   models?: Partial<Record<import('./llm/models.js').ModelRole, string>>;
   /** 自动驾驶的设置 */
