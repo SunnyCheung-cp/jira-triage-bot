@@ -9,6 +9,40 @@ export const ACTION_IDS: Record<Decision, string> = {
   reply: 'triage_reply',
 };
 
+/** 助手提议改状态时的确认按钮 */
+export const ASSISTANT_TRANSITION_ACTION = 'assistant_transition';
+
+export interface TransitionValue {
+  issueKey: string;
+  status: string;
+}
+
+export function transitionConfirmBlocks(issueKey: string, status: string): KnownBlock[] {
+  const value = JSON.stringify({ issueKey, status } satisfies TransitionValue);
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: `🔄 把 *${issueKey}* 的状态改成 *${status}*？` } },
+    {
+      type: 'actions',
+      block_id: 'assistant_transition',
+      elements: [
+        {
+          type: 'button',
+          action_id: ASSISTANT_TRANSITION_ACTION,
+          text: { type: 'plain_text', text: '✅ 确认' },
+          style: 'primary',
+          value,
+          confirm: {
+            title: { type: 'plain_text', text: '改状态？' },
+            text: { type: 'mrkdwn', text: `会以你的身份把 *${issueKey}* 改成 *${status}*。` },
+            confirm: { type: 'plain_text', text: '确认' },
+            deny: { type: 'plain_text', text: '取消' },
+          },
+        },
+      ],
+    },
+  ];
+}
+
 /** 轻提醒上的「🧠 分析」按钮 */
 export const NOTICE_ANALYZE_ACTION = 'notice_analyze';
 
@@ -231,12 +265,16 @@ export function replyDraftBlocks(issueKey: string, d: ReplyDraftRecord): KnownBl
         },
       },
       { type: 'button', action_id: REPLY_ACTIONS.edit, text: { type: 'plain_text', text: '✏️ 编辑' }, value },
-      {
-        type: 'button',
-        action_id: REPLY_ACTIONS.switch,
-        text: { type: 'plain_text', text: `🔁 换成「${REPLY_KIND_LABEL[other]}」` },
-        value,
-      },
+      ...(d.kind === 'custom'
+        ? []
+        : [
+            {
+              type: 'button' as const,
+              action_id: REPLY_ACTIONS.switch,
+              text: { type: 'plain_text' as const, text: `🔁 换成「${REPLY_KIND_LABEL[other]}」` },
+              value,
+            },
+          ]),
     ],
   });
   return blocks;

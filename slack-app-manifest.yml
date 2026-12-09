@@ -1,8 +1,8 @@
 # 在 https://api.slack.com/apps → Create New App → From a manifest 粘贴本文件
 display_information:
   name: Sunny-Sherlock
-  description: Investigates Jira updates, finds the root cause, and asks you to fix, defer or close.
-  long_description: Sunny-Sherlock watches your Jira tickets. When one is created or updated, it reads the ticket and traces the related code to explain the root cause, a fix plan and its impact. It then sends you a DM with three buttons - Fix, Defer or Close. Choose Fix and it creates a branch in your local repo, makes the smallest correct change, runs typecheck and lint, and replies with the diff. It never pushes code or changes Jira on its own.
+  description: Your Jira inbox in Slack - light notices, a live release board and an assistant you can ask.
+  long_description: Sunny-Sherlock watches your Jira tickets and the current release so you don't have to. When someone comments, mentions you or changes a ticket, it sends a short DM saying who did what, with buttons to analyse, reply or defer. It keeps one live release board in your DM grouped by status, and you can chat with it to ask what's left, why something is stuck, or to draft a reply. It only writes to Jira after you click confirm.
   background_color: "#1f2a44"
 features:
   app_home:

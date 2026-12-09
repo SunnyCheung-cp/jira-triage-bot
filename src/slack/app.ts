@@ -7,7 +7,9 @@ import type { ReplyFlow, ReplyUi } from '../reply/flow.js';
 import {
   ACTION_IDS,
   changeNoticeBlocks,
+  ASSISTANT_TRANSITION_ACTION,
   NOTICE_ANALYZE_ACTION,
+  type TransitionValue,
   noticeBlocks,
   type NoticeView,
   fallbackText,
@@ -93,6 +95,13 @@ export async function replyInThread(ref: MessageRef, text: string): Promise<void
 /** 在某条消息的线程里发一句话，返回这条新消息的位置（用来放"分析中…"占位） */
 export async function postInThread(ref: MessageRef, text: string): Promise<MessageRef> {
   const res = await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, unfurl_links: false });
+  if (!res.ts) throw new Error('发送线程消息失败：没有返回 ts');
+  return { channel: ref.channel, ts: res.ts };
+}
+
+/** 在线程里发一条带按钮的消息（例如助手提议改状态的确认） */
+export async function postBlocksInThread(ref: MessageRef, text: string, blocks: KnownBlock[]): Promise<MessageRef> {
+  const res = await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, blocks, unfurl_links: false });
   if (!res.ts) throw new Error('发送线程消息失败：没有返回 ts');
   return { channel: ref.channel, ts: res.ts };
 }
@@ -391,6 +400,37 @@ export function onCommand(pattern: RegExp, usage: string, handler: CommandHandle
 
 onCommand(/^ping$/i, '`ping` 测试是否在线', async () => 'pong 🏓 机器人在线');
 
+export interface ChatMessage {
+  text: string;
+  channel: string;
+  /** 回答发在这个线程里（私信根部的新问题：就是这条消息自己） */
+  threadTs: string;
+  /** 线程里之前的消息（不含这一条），最多 20 条 */
+  history: { role: 'user' | 'assistant'; text: string }[];
+  /** 线程里提到过的任务号 */
+  issueKeys: string[];
+}
+let chatHandler: ((m: ChatMessage) => Promise<void>) | undefined;
+/** 不是指令的私信 → 交给对话助手 */
+export function onChat(fn: (m: ChatMessage) => Promise<void>): void {
+  chatHandler = fn;
+}
+
+const ISSUE_KEY_IN_TEXT = /\b[A-Z][A-Z0-9]+-\d+\b/g;
+
+/** 线程里最近 20 条消息转成纯文本对话（机器人发的算助手） */
+async function threadHistory(channel: string, threadTs: string, currentTs: string): Promise<ChatMessage['history']> {
+  const res = await slackApp.client.conversations.replies({ channel, ts: threadTs, limit: 50 });
+  return (res.messages ?? [])
+    .filter((m) => m.ts !== currentTs && m.text)
+    .slice(-20)
+    .map((m) => ({ role: m.bot_id ? ('assistant' as const) : ('user' as const), text: m.text ?? '' }));
+}
+
+onCommand(/^(?:help|帮助)$/i, '`帮助` 列出所有指令', async () =>
+  `可用指令：\n${commands.map((c) => `• ${c.usage}`).join('\n')}\n\n其他任何话都会交给助手回答（在线程里回复就是接着聊）。`,
+);
+
 slackApp.message(async ({ message, say }) => {
   if (!('user' in message) || message.user !== config.SLACK_OWNER_USER_ID) return;
   if (!('text' in message) || !message.text) return;
@@ -410,5 +450,60 @@ slackApp.message(async ({ message, say }) => {
     }
     return;
   }
-  await say(`没看懂这条指令。可用指令：\n${commands.map((c) => `• ${c.usage}`).join('\n')}`);
+
+  const channel = message.channel;
+  const replyTs = threadTs ?? message.ts;
+  if (!chatHandler) {
+    await say(`没看懂这条指令（对话助手没启用）。可用指令：\n${commands.map((c) => `• ${c.usage}`).join('\n')}`);
+    return;
+  }
+  try {
+    const history = threadTs ? await threadHistory(channel, threadTs, message.ts).catch(() => []) : [];
+    const keys = [...new Set([...history.map((h) => h.text), text].join('\n').match(ISSUE_KEY_IN_TEXT) ?? [])];
+    await chatHandler({ text, channel, threadTs: replyTs, history, issueKeys: keys });
+  } catch (err) {
+    logger.error({ err, text }, '对话助手出错');
+    await slackApp.client.chat.postMessage({ channel, thread_ts: replyTs, text: `❌ 助手出错：${String(err).slice(0, 500)}` });
+  }
 });
+
+let transitionHandler: ((v: TransitionValue) => Promise<string>) | undefined;
+/** 助手提议的改状态：你点了确认才执行 */
+export function onAssistantTransition(fn: (v: TransitionValue) => Promise<string>): void {
+  transitionHandler = fn;
+}
+
+slackApp.action<BlockAction<ButtonAction>>(ASSISTANT_TRANSITION_ACTION, async ({ ack, body, action, client }) => {
+  await ack();
+  const channel = body.channel?.id;
+  const ts = body.message?.ts;
+  if (!channel || !ts) return;
+  if (body.user.id !== config.SLACK_OWNER_USER_ID) {
+    await client.chat.postEphemeral({ channel, user: body.user.id, text: '只有这个机器人的主人可以做决定。' });
+    return;
+  }
+  let v: TransitionValue;
+  try {
+    v = JSON.parse(action.value ?? '{}') as TransitionValue;
+    if (!v.issueKey || !v.status) throw new Error('empty');
+  } catch {
+    logger.error({ value: action.value }, '改状态按钮 value 解析失败');
+    return;
+  }
+  activity({ issueKey: v.issueKey });
+  // 先把按钮去掉，防止重复点击
+  await client.chat.update({
+    channel,
+    ts,
+    text: `${v.issueKey} → ${v.status}`,
+    blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: `⏳ 正在把 *${v.issueKey}* 改成 *${v.status}*…` }] }],
+  });
+  let result: string;
+  try {
+    result = transitionHandler ? await transitionHandler(v) : 'Jira 未启用';
+  } catch (err) {
+    result = `❌ 改状态失败：${String(err).slice(0, 300)}`;
+  }
+  await client.chat.update({ channel, ts, text: result, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: result } }] });
+});
+

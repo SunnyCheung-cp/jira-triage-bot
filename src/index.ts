@@ -22,14 +22,19 @@ import { latestActivity, noticeLines, planNotice, routeChange } from './notify/n
 import { createReplyFlow, type ReplyUi } from './reply/flow.js';
 import type { NoticeView } from './slack/blocks.js';
 import { buildBoard } from './release/board.js';
+import { createAssistant } from './assistant/assistant.js';
+import { transitionConfirmBlocks } from './slack/blocks.js';
 import {
   type MessageRef,
   onCommand,
+  onAssistantTransition,
+  onChat,
   onDecision,
   onNoticeAnalyze,
   onOwnerActivity,
   onReply,
   deleteMessage,
+  postBlocksInThread,
   postInThread,
   postNotice,
   replyInThread,
@@ -176,17 +181,23 @@ onCommand(/^(?:digest|汇总)$/i, '`汇总` 立即发一次待处理汇总', asy
 });
 
 /** release 看板：原地更新私信里同一条消息；move 时删掉旧的、在最底部重发 */
-async function refreshBoard(opts: { move?: boolean } = {}): Promise<string | undefined> {
+async function boardText(): Promise<string | undefined> {
   const release = store.get().release;
   if (!jira || !release) return undefined;
   const [parent, children] = await Promise.all([jira.getIssue(release.key), jira.search(`parent = ${release.key}`, 500)]);
-  const text = buildBoard({
+  return buildBoard({
     release: { key: release.key, title: parent.fields.summary, url: jira.issueUrl(release.key) },
     children,
     state: store.get(),
     now: new Date(),
     issueUrl: (k) => jira!.issueUrl(k),
   });
+}
+
+async function refreshBoard(opts: { move?: boolean } = {}): Promise<string | undefined> {
+  const release = store.get().release;
+  const text = await boardText();
+  if (!release || text === undefined) return undefined;
   let ref = release.board;
   if (ref && opts.move) {
     await deleteMessage(ref).catch(() => undefined);
@@ -383,6 +394,50 @@ onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
   await reply(queued ? `🛠 已排队修复 *${issueKey}*，进度会发在这个线程里` : `⏳ ${issueKey} 已在队列中`);
 });
 onReply(replyFlow);
+
+// ---- 对话助手：私信里不是指令的话都交给它；只读，写 Jira 只能提议、你点确认 ----
+const readSkill = () => readFile(join(config.WORKSPACE_DIR, '.claude', 'skills', 'jira-reply', 'SKILL.md'), 'utf8');
+const assistant = llm
+  ? createAssistant({
+      llm,
+      model: config.ANALYSIS_MODEL,
+      jira,
+      store,
+      workspaceDir: config.WORKSPACE_DIR,
+      boardText: async () => (await boardText()) ?? '现在没有监控 release',
+      replySkill: readSkill,
+      onUsage: track('analysis'),
+    })
+  : undefined;
+
+if (assistant) {
+  onChat(async ({ text, channel, threadTs, history, issueKeys }) => {
+    const thread = { channel, ts: threadTs };
+    const overBudget = budget.blockedReason();
+    if (overBudget) {
+      await replyInThread(thread, `💰 ${overBudget}，助手先休息一下。指令照常能用（发 \`帮助\`）。`);
+      return;
+    }
+    const placeholder = await postInThread(thread, '🤔 想一下…');
+    const { answer, actions } = await assistant.ask({ question: text, history, issueKeys });
+    await updateText(placeholder, answer);
+    const ui = replyUiAt(channel, threadTs);
+    for (const a of actions) {
+      if (a.type === 'comment') await replyFlow.createDraft(a.issueKey.toUpperCase(), a.text, ui);
+      else await postBlocksInThread(thread, `把 ${a.issueKey} 改成 ${a.status}？`, transitionConfirmBlocks(a.issueKey.toUpperCase(), a.status));
+    }
+  });
+}
+
+onAssistantTransition(async ({ issueKey, status }) => {
+  if (!jira) return 'Jira 未启用';
+  const r = await jira.transitionTo(issueKey, status);
+  return r === 'moved'
+    ? `✅ 已把 *${issueKey}* 改成 *${status}*`
+    : r === 'already'
+      ? `*${issueKey}* 已经是 *${status}* 了`
+      : `⚠️ *${issueKey}* 的工作流里没有到 *${status}* 的转换，没改`;
+});
 
 // 提醒上的「🧠 分析」：结果发在这条提醒的线程里
 onNoticeAnalyze(async ({ issueKey, thread, reply }) => {

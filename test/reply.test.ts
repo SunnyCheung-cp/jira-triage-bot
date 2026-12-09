@@ -139,6 +139,29 @@ describe('createReplyFlow', () => {
     assert.deepEqual(t.drafts[0]?.comments, [{ author: 'Dora Lo', text: 'should be null after the promo' }]);
   });
 
+  it('助手起草的评论：直接成为草稿，发送时不改状态', async () => {
+    const t = setup({ triage: null });
+    await t.flow.createDraft('B2C-1', 'Thanks Dora, I think we can close this one.', t.ui);
+    const d = t.store.get().issues['B2C-1']!.replyDraft!;
+    assert.equal(d.kind, 'custom');
+    assert.equal(d.text, 'Thanks Dora, I think we can close this one.');
+    assert.ok(t.calls.some((c) => c[0] === 'showDraft'));
+    assert.equal(t.drafts.length, 0, '不调用模型');
+    const msg = await t.flow.send('B2C-1', t.ui);
+    assert.ok(msg.startsWith('✅ 已发到 Jira'));
+    assert.equal(t.comments(), 1);
+    assert.equal(t.status(), 'To Do');
+  });
+
+  it('没跟踪过的任务也能起草', async () => {
+    const t = setup({ triage: null });
+    t.store.update((s) => {
+      delete s.issues['B2C-1'];
+    });
+    await t.flow.createDraft('B2C-1', 'hi', t.ui);
+    assert.equal(t.store.get().issues['B2C-1']?.replyDraft?.text, 'hi');
+  });
+
   it('need_info 先让你选模版', async () => {
     const t = setup({ triage: { recommendation: 'need_info' } });
     await t.flow.start('B2C-1', t.ui);

@@ -3,11 +3,13 @@ import { runAgent } from '../agent/loop.js';
 import type { LlmClient, ToolSpec, Usage } from '../llm/types.js';
 import type { Recommendation, TriageSummary } from '../types.js';
 
-export type ReplyKind = 'fix' | 'no_fix';
+/** custom：助手按你的话起草的评论，发送时不改状态，也没有"换模版" */
+export type ReplyKind = 'fix' | 'no_fix' | 'custom';
 
 export const REPLY_KIND_LABEL: Record<ReplyKind, string> = {
   fix: '需要修复',
   no_fix: '不需要修复',
+  custom: '助手起草',
 };
 
 /** AI 建议 → 默认模版；need_info 由你来选 */

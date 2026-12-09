@@ -24,6 +24,9 @@ src/
 ├── queue.ts          # serial queue — one job at a time
 ├── jira/client.ts    # REST v3 (search/jql, issue, changelog, comment, transitions), Basic auth
 ├── jira/changes.ts   # pure: what counts as a meaningful change
+├── notify/notice.ts  # routeChange (notice vs analyze), notice lines, thread continuation, latest activity
+├── release/board.ts  # release board text grouped by workflow status
+├── assistant/*.ts    # DM chat assistant: read-only Jira/local tools + submit_answer with proposed actions
 ├── jira/scope.ts     # effectiveScope: base JQL OR children of the watched release (`监控 KEY`)
 ├── jira/watcher.ts   # poll loop, baseline, catch-up, triggerIssue(), enqueueJob() (same serial queue)
 ├── jira/webhook.ts   # optional receiver (TRIGGER_MODE=webhook)
@@ -84,6 +87,9 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - Auto-fix runs only when `AUTO_FIX=true` (default `false`) and the gate passes (`fix/gate.ts`:
   recommendation fix, confidence 高, effort S, risk 低, one repo in `REPO_CHECKS`, local branch == base,
   no running / pr_opened / failed record). Otherwise the card shows the reason and the 修复 button.
+- The chat assistant (`assistant/*`) only gets read-only tools. Its proposed comments become reply drafts
+  (`createDraft`, kind `custom`) and proposed transitions become confirm buttons; nothing writes Jira until
+  the owner clicks. Changes default to light notices (`notify/notice.ts`); only `routeChange` → analyze runs the model.
 - Jira writes: (1) the owner clicks 「发送到 Jira」 on a reply draft — one comment, plus a move to
   `In Progress` for fix-type replies; (2) a fix that opened a PR — one comment with the PR links, and a
   move to `In Progress` only when the status category is `new`. Nothing else writes to Jira.

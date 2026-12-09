@@ -33,6 +33,8 @@ export interface ReplyFlow {
   /** 返回要在线程里说的话 */
   send(issueKey: string, ui: ReplyUi, fromTs?: string): Promise<string>;
   /** 编辑对话框的初始内容；没有草稿时 undefined */
+  /** 助手按你的话起草的评论：直接成为可编辑、可发送的草稿（发送时不改状态） */
+  createDraft(issueKey: string, text: string, ui: ReplyUi): Promise<void>;
   draftText(issueKey: string): string | undefined;
   /** 自动修复后发 Jira 评论，带 PR 链接 */
   postFixComment(issueKey: string, prUrls: string[], ui: ReplyUi): Promise<string>;
@@ -80,6 +82,19 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
 
   const flow: ReplyFlow = {
     draftText: (key) => record(key)?.replyDraft?.text,
+
+    async createDraft(key, text, ui) {
+      const ref = await ui.post('✍️ 助手起草的回复');
+      const draft: ReplyDraftRecord = { kind: 'custom', text, ...ref };
+      const prev = record(key)?.replyDraft;
+      store.update((s) => {
+        // 助手可能起草没跟踪过的任务：先建一条最小记录
+        s.issues[key] ??= { updated: '', summary: key };
+        s.issues[key].replyDraft = draft;
+      });
+      await ui.showDraft(ref, draft, key);
+      if (prev && !prev.sentAt) await ui.retire({ channel: prev.channel, ts: prev.ts });
+    },
 
     async start(key, ui) {
       const triage = record(key)?.triage;

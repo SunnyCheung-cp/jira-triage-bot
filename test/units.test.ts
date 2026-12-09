@@ -6,7 +6,7 @@ import type { JiraIssue } from '../src/jira/types.js';
 import { effectiveScope } from '../src/jira/scope.js';
 import type { KnownBlock } from '@slack/types';
 import { startWebhookServer } from '../src/jira/webhook.js';
-import { replyDraftBlocks, replyEditView, triageBlocks } from '../src/slack/blocks.js';
+import { ASSISTANT_TRANSITION_ACTION, replyDraftBlocks, replyEditView, transitionConfirmBlocks, triageBlocks } from '../src/slack/blocks.js';
 import type { ReplyDraftRecord } from '../src/store.js';
 import type { TriageSummary } from '../src/types.js';
 
@@ -202,6 +202,23 @@ describe('Slack blocks', () => {
     assert.ok(sectionTexts(blocks).some((t) => t.includes('*Root cause*')));
     assert.equal(d.text, before);
     assert.ok(blocks.some((b) => b.type === 'actions'));
+  });
+
+  it('助手起草的草稿没有「换模版」按钮', () => {
+    const d: ReplyDraftRecord = { kind: 'custom', text: 'x', channel: 'D', ts: '1' };
+    const actions = replyDraftBlocks('B2C-1', d).find((b) => b.type === 'actions');
+    assert.ok(actions && actions.type === 'actions');
+    assert.deepEqual(actions.elements.map((e) => ('action_id' in e ? e.action_id : '')), ['reply_send', 'reply_edit']);
+  });
+
+  it('改状态的确认按钮', () => {
+    const blocks = transitionConfirmBlocks('B2C-1', 'In Progress');
+    assert.match(JSON.stringify(blocks), /B2C-1.*In Progress/);
+    const actions = blocks.find((b) => b.type === 'actions');
+    assert.ok(actions && actions.type === 'actions');
+    const btn = actions.elements[0] as { action_id: string; value: string };
+    assert.equal(btn.action_id, ASSISTANT_TRANSITION_ACTION);
+    assert.deepEqual(JSON.parse(btn.value), { issueKey: 'B2C-1', status: 'In Progress' });
   });
 
   it('已发送草稿没有按钮', () => {
