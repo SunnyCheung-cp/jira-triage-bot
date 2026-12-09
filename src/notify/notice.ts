@@ -1,0 +1,32 @@
+import type { IssueChange } from '../jira/changes.js';
+import type { IssueChangedEvent } from '../jira/watcher.js';
+
+const COMMENT_MAX = 300;
+
+/** 手动要求、或者新分配给我的任务才自动跑分析；其余变化只发轻提醒（按钮里可以再点分析） */
+export function routeChange(e: IssueChangedEvent, myAccountId: string): 'analyze' | 'notice' {
+  if (e.source === 'manual' || e.changes.some((c) => c.kind === 'manual')) return 'analyze';
+  const mine = e.issue.fields.assignee?.accountId === myAccountId;
+  return mine && e.changes.some((c) => c.kind === 'new_to_me') ? 'analyze' : 'notice';
+}
+
+const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
+const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
+
+/** 一次变化里的每一项写成一行：谁、做了什么 / 说了什么 */
+export function noticeLines(
+  changes: IssueChange[],
+  o: { issueUrl: string; assigneeName?: string; mine: boolean },
+): string[] {
+  return changes.map((c) => {
+    const by = c.by ?? '有人';
+    if (c.kind === 'comment') {
+      const link = c.commentId ? ` <${o.issueUrl}?focusedCommentId=${c.commentId}|查看评论>` : '';
+      const said = clip(oneLine(c.text ?? c.detail), COMMENT_MAX);
+      return `${c.mentionsMe ? '📣 @你 ' : ''}💬 ${by}：${said}${link}`;
+    }
+    if (c.kind === 'new_to_me') return o.mine ? `🆕 ${by}：${c.detail}` : `🆕 新子任务（${o.assigneeName ?? '未分配'}）`;
+    if (c.kind === 'manual') return `🧠 ${c.detail}`;
+    return `🔄 ${by}：${c.detail}`;
+  });
+}

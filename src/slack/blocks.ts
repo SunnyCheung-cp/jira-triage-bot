@@ -9,6 +9,41 @@ export const ACTION_IDS: Record<Decision, string> = {
   reply: 'triage_reply',
 };
 
+/** 轻提醒上的「🧠 分析」按钮 */
+export const NOTICE_ANALYZE_ACTION = 'notice_analyze';
+
+export interface NoticeView {
+  issueKey: string;
+  title: string;
+  url: string;
+  /** 类型 · 优先级 · 状态 · 经办人 */
+  meta: string;
+  lines: string[];
+  /** 根消息上的"线程里共 N 条更新" */
+  footer?: string;
+}
+
+/** 轻提醒：谁、在哪个任务、说了什么；按钮行和分析卡片同一个 block_id，点了以后一起换成"已决定" */
+export function noticeBlocks(n: NoticeView, opts: { buttons: boolean }): KnownBlock[] {
+  const value = JSON.stringify({ issueKey: n.issueKey } satisfies ActionValue);
+  const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'mrkdwn', text: clip(`🔔 *<${n.url}|${n.issueKey}>* ${n.title}`) } }];
+  if (n.meta) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: n.meta }] });
+  if (n.lines.length) blocks.push({ type: 'section', text: { type: 'mrkdwn', text: clip(n.lines.join('\n')) } });
+  if (n.footer) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: n.footer }] });
+  if (opts.buttons) {
+    blocks.push({
+      type: 'actions',
+      block_id: 'triage_decision',
+      elements: [
+        { type: 'button', action_id: NOTICE_ANALYZE_ACTION, text: { type: 'plain_text', text: '🧠 分析' }, style: 'primary', value },
+        { type: 'button', action_id: ACTION_IDS.reply, text: { type: 'plain_text', text: '💬 回复' }, value },
+        { type: 'button', action_id: ACTION_IDS.defer, text: { type: 'plain_text', text: '⏸ 暂缓' }, value },
+      ],
+    });
+  }
+  return blocks;
+}
+
 /** 旧卡片上还留着的「关闭」按钮 */
 export const LEGACY_CLOSE_ACTION = 'triage_close';
 
