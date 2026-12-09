@@ -9,6 +9,7 @@ import { assistantTools } from './tools.js';
 const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('comment'), issueKey: z.string().min(1), text: z.string().min(1) }),
   z.object({ type: z.literal('transition'), issueKey: z.string().min(1), status: z.string().min(1) }),
+  z.object({ type: z.literal('fix'), issueKey: z.string().min(1), reason: z.string().optional() }),
 ]);
 export type AssistantAction = z.infer<typeof actionSchema>;
 
@@ -17,7 +18,7 @@ const answerSchema = z.object({ answer: z.string().min(1), actions: z.array(acti
 export const SUBMIT_ANSWER_TOOL: ToolSpec = {
   name: 'submit_answer',
   description:
-    '给出最终回答。answer 用中文、Slack mrkdwn。想发 Jira 评论或改状态时放进 actions，机器人会给你确认按钮，你点了才执行；不要在 answer 里说"已经发了 / 已经改了"。',
+    '给出最终回答。answer 用中文、Slack mrkdwn。想发 Jira 评论、改状态或修复代码时放进 actions，机器人会给确认按钮，点了才执行；不要在 answer 里说"已经发了 / 已经改了"。',
   inputSchema: {
     type: 'object',
     properties: {
@@ -27,10 +28,11 @@ export const SUBMIT_ANSWER_TOOL: ToolSpec = {
         items: {
           type: 'object',
           properties: {
-            type: { type: 'string', enum: ['comment', 'transition'] },
+            type: { type: 'string', enum: ['comment', 'transition', 'fix'] },
             issueKey: { type: 'string' },
             text: { type: 'string', description: 'type=comment：要发的英文评论全文' },
             status: { type: 'string', description: 'type=transition：目标状态名，如 In Progress' },
+            reason: { type: 'string', description: 'type=fix：一句中文说明要怎么修' },
           },
           required: ['type', 'issueKey'],
         },
@@ -65,7 +67,8 @@ const SYSTEM = `你是 Sunny（前端工程师）在 Slack 私信里的 Jira 助
 - 用中文回答，简洁，先给结论；提到任务写任务号。Slack mrkdwn，不要用 Markdown 标题。
 - 需要事实时先用工具查（jira_issue / jira_search / release_board / local_records），不要凭记忆编。查不到就直说。
 - 涉及代码原因时可以用读代码的工具，引用 仓库/文件:行号。
-- 你没有任何写权限。要发 Jira 评论或改状态，放进 submit_answer 的 actions，Sunny 点确认后机器人才会执行；回答里不要声称已经做了。
+- 你没有任何写权限。要发 Jira 评论、改状态或修复代码，放进 submit_answer 的 actions，Sunny 点确认后机器人才会执行；回答里不要声称已经做了。
+- 找到了明确的修复方案时，在 actions 里加 { type: 'fix', issueKey, reason }：Sunny 点「修复」后，机器人会在独立的 worktree 里改代码、跑检查、开 PR 并回复 Jira。不要只告诉他"你自己改"。
 - 评论用英文，按下面的回复规范写（以 Sunny 本人的名义发出）。
 - 最后一定调用 submit_answer。`;
 

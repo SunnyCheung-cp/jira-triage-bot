@@ -7,6 +7,7 @@ import type { ReplyFlow, ReplyUi } from '../reply/flow.js';
 import {
   ACTION_IDS,
   changeNoticeBlocks,
+  ASSISTANT_FIX_ACTION,
   ASSISTANT_TRANSITION_ACTION,
   AUTOPILOT_OPTION_ACTION,
   decisionBlocks,
@@ -534,6 +535,41 @@ slackApp.action<BlockAction<ButtonAction>>({ action_id: new RegExp(`^${AUTOPILOT
       { type: 'context', elements: [{ type: 'mrkdwn', text: `✅ 你选了「${label}」 · ${result}` }] },
     ],
   });
+});
+
+export interface AssistantFixContext {
+  issueKey: string;
+  thread: MessageRef;
+  reply: (text: string) => Promise<void>;
+}
+let fixHandler: ((ctx: AssistantFixContext) => Promise<string>) | undefined;
+/** 助手提议的修复：你点了「🛠 修复」才开始；返回显示在按钮位置的结果 */
+export function onAssistantFix(fn: (ctx: AssistantFixContext) => Promise<string>): void {
+  fixHandler = fn;
+}
+
+slackApp.action<BlockAction<ButtonAction>>(ASSISTANT_FIX_ACTION, async ({ ack, body, action, client }) => {
+  await ack();
+  const ctx = await checkButton({ body, action, client }, 'assistant_fix');
+  if (!ctx) return;
+  // 先去掉按钮，防止重复点击
+  await client.chat.update({
+    channel: ctx.channel,
+    ts: ctx.ts,
+    text: `修复 ${ctx.issueKey}`,
+    blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: `⏳ 正在排队修复 *${ctx.issueKey}*…` }] }],
+  });
+  const thread = { channel: ctx.channel, ts: ctx.threadTs };
+  const reply = async (text: string) => {
+    await client.chat.postMessage({ channel: ctx.channel, thread_ts: ctx.threadTs, text });
+  };
+  let result: string;
+  try {
+    result = fixHandler ? await fixHandler({ issueKey: ctx.issueKey, thread, reply }) : '修复功能没启用';
+  } catch (err) {
+    result = `❌ ${String(err).slice(0, 300)}`;
+  }
+  await client.chat.update({ channel: ctx.channel, ts: ctx.ts, text: result, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `🛠 *${ctx.issueKey}*：${result}` } }] });
 });
 
 let transitionHandler: ((v: TransitionValue) => Promise<string>) | undefined;

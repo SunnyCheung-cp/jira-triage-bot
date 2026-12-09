@@ -61,6 +61,35 @@ export function decisionBlocks(d: DecisionCard): KnownBlock[] {
 
 const escapeText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/** 助手提议修复时的确认按钮 */
+export const ASSISTANT_FIX_ACTION = 'assistant_fix';
+
+export function fixConfirmBlocks(issueKey: string, reason?: string): KnownBlock[] {
+  const value = JSON.stringify({ issueKey } satisfies ActionValue);
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: `🛠 修复 *${issueKey}*${reason ? `：${reason.replace(/[<>&]/g, '')}` : ''}？` } },
+    {
+      type: 'actions',
+      block_id: 'assistant_fix',
+      elements: [
+        {
+          type: 'button',
+          action_id: ASSISTANT_FIX_ACTION,
+          text: { type: 'plain_text', text: '🛠 修复' },
+          style: 'primary',
+          value,
+          confirm: {
+            title: { type: 'plain_text', text: '开始修复？' },
+            text: { type: 'mrkdwn', text: `会在独立的 worktree 里为 *${issueKey}* 建分支、改代码、跑检查，通过后开 PR 并回复 Jira。你当前的工作目录不会被动。` },
+            confirm: { type: 'plain_text', text: '开始修复' },
+            deny: { type: 'plain_text', text: '取消' },
+          },
+        },
+      ],
+    },
+  ];
+}
+
 /** 助手提议改状态时的确认按钮 */
 export const ASSISTANT_TRANSITION_ACTION = 'assistant_transition';
 

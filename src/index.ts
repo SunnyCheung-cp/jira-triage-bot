@@ -29,10 +29,11 @@ import { createJudge } from './autopilot/judge.js';
 import { appendLog, decideAction, repliesToday, resolveOption, type JudgeOption, type JudgePlan } from './autopilot/policy.js';
 import { adfToText } from './jira/adf.js';
 import { createSummaryJob } from './autopilot/summary.js';
-import { transitionConfirmBlocks } from './slack/blocks.js';
+import { fixConfirmBlocks, transitionConfirmBlocks } from './slack/blocks.js';
 import {
   type MessageRef,
   onCommand,
+  onAssistantFix,
   onAssistantTransition,
   onAutopilotOption,
   onChat,
@@ -612,6 +613,46 @@ onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
 });
 onReply(replyFlow);
 
+/**
+ * 你明确要求的修复（决策卡选了修复 / 助手提议后点了「🛠 修复」）：先分析，再走修复流程，不受自动门槛限制。
+ * 进度发在 thread 里；返回给按钮显示的结果。
+ */
+function queueManualFix(issueKey: string, thread: MessageRef, reply: (t: string) => Promise<void>, why: string): string {
+  if (!watcher || !analyze || !fixer || !jira) return '修复功能没启用';
+  const blocked = budget.blockedReason();
+  if (blocked) return blocked;
+  const ui = replyUiAt(thread.channel, thread.ts);
+  const queued = watcher.enqueueJob(issueKey, async () => {
+    // 排队期间预算可能已经用完
+    const blockedNow = budget.blockedReason();
+    if (blockedNow) return reply(`💰 ${blockedNow}，这次修复没有开始。`);
+    fixThreads.set(issueKey, ui);
+    const title = issueTitle(issueKey);
+    try {
+      const issue = await jira!.getIssue(issueKey);
+      const e: IssueChangedEvent = {
+        issue,
+        url: jira!.issueUrl(issueKey),
+        changes: [{ kind: 'manual', at: new Date().toISOString(), detail: why }],
+        source: 'manual',
+      };
+      const summary = await analyze!(e);
+      patchIssue(store, issue, { triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) }, slack: thread });
+      await fixer!.fix(issueKey, ui);
+      const fix = store.get().issues[issueKey]?.fix;
+      if (fix?.status === 'pr_opened') log(issueKey, title, 'fix', why, fix.prUrls?.[0]);
+      else log(issueKey, title, 'failed', `修复没完成：${fix?.error ?? '见线程'}`);
+    } catch (err) {
+      await reply(`❌ 修复出错：${String(err).slice(0, 300)}`);
+    } finally {
+      fixThreads.delete(issueKey);
+    }
+  });
+  return queued ? '已排队修复，进度发在这个线程里' : '已在队列中';
+}
+
+onAssistantFix(async ({ issueKey, thread, reply }) => queueManualFix(issueKey, thread, reply, '你让助手修复'));
+
 // 决策卡上的选项
 onAutopilotOption(async ({ issueKey, index, thread, reply }) => {
   const pending = store.get().issues[issueKey]?.pendingDecision;
@@ -631,38 +672,7 @@ onAutopilotOption(async ({ issueKey, index, thread, reply }) => {
     log(issueKey, title, 'reply', `按你的选择回复：${opt.label}`, commentUrl);
     return `已发到 Jira <${commentUrl}|查看评论>`;
   }
-  if (opt.action === 'fix') {
-    if (!watcher || !analyze || !fixer || !jira) return '修复功能没启用';
-    const blocked = budget.blockedReason();
-    if (blocked) return blocked;
-    const ui = replyUiAt(thread.channel, thread.ts);
-    const queued = watcher.enqueueJob(issueKey, async () => {
-      // 排队期间预算可能已经用完
-      const blockedNow = budget.blockedReason();
-      if (blockedNow) return reply(`💰 ${blockedNow}，这次修复没有开始。`);
-      fixThreads.set(issueKey, ui);
-      try {
-        const issue = await jira!.getIssue(issueKey);
-        const e: IssueChangedEvent = {
-          issue,
-          url: jira!.issueUrl(issueKey),
-          changes: [{ kind: 'manual', at: new Date().toISOString(), detail: '你在决策卡上选了修复' }],
-          source: 'manual',
-        };
-        const summary = await analyze!(e);
-        patchIssue(store, issue, { triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) }, slack: thread });
-        await fixer!.fix(issueKey, ui);
-        const fix = store.get().issues[issueKey]?.fix;
-        if (fix?.status === 'pr_opened') log(issueKey, title, 'fix', `按你的选择修复：${opt.label}`, fix.prUrls?.[0]);
-        else log(issueKey, title, 'failed', `修复没完成：${fix?.error ?? '见线程'}`);
-      } catch (err) {
-        await reply(`❌ 修复出错：${String(err).slice(0, 300)}`);
-      } finally {
-        fixThreads.delete(issueKey);
-      }
-    });
-    return queued ? '已排队修复，进度发在这条卡片的线程里' : '已在队列中';
-  }
+  if (opt.action === 'fix') return queueManualFix(issueKey, thread, reply, `按你的选择修复：${opt.label}`);
   if (opt.action === 'defer') {
     recordDecision(issueKey, 'defer');
     log(issueKey, title, 'fyi', '你选择暂缓');
@@ -748,8 +758,10 @@ if (assistant) {
         await replyInThread(thread, `⚠️ 忽略了一个任务号不对的操作：${a.issueKey}`);
         continue;
       }
-      if (a.type === 'comment') await replyFlow.createDraft(a.issueKey.toUpperCase(), a.text, ui);
-      else await postBlocksInThread(thread, `把 ${a.issueKey} 改成 ${a.status}？`, transitionConfirmBlocks(a.issueKey.toUpperCase(), a.status));
+      const key = a.issueKey.toUpperCase();
+      if (a.type === 'comment') await replyFlow.createDraft(key, a.text, ui);
+      else if (a.type === 'fix') await postBlocksInThread(thread, `修复 ${key}？`, fixConfirmBlocks(key, a.reason));
+      else await postBlocksInThread(thread, `把 ${key} 改成 ${a.status}？`, transitionConfirmBlocks(key, a.status));
     }
   });
 }

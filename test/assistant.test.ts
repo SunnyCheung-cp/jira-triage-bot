@@ -63,6 +63,13 @@ describe('createAssistant', () => {
     assert.match(JSON.stringify(t.llm.requests[2]!.messages.at(-1)), /B2C-1/);
   });
 
+  it('可以提议修复（只是提议，要你点确认）', async () => {
+    const t = setup([[use('submit_answer', { answer: '改 PaywallModal 一行就行', actions: [{ type: 'fix', issueKey: 'B2C-1', reason: '手机全屏页立即显示 X' }] })]]);
+    const r = await t.assistant.ask({ question: '帮我修 B2C-1', history: [], issueKeys: ['B2C-1'] });
+    assert.deepEqual(r.actions, [{ type: 'fix', issueKey: 'B2C-1', reason: '手机全屏页立即显示 X' }]);
+    assert.match(t.llm.requests[0]!.system, /修复/);
+  });
+
   it('动作格式不对会被拒绝', async () => {
     const t = setup([
       [use('submit_answer', { answer: 'x', actions: [{ type: 'delete', issueKey: 'B2C-1' }] })],

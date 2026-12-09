@@ -6,7 +6,7 @@ import type { JiraIssue } from '../src/jira/types.js';
 import { effectiveScope } from '../src/jira/scope.js';
 import type { KnownBlock } from '@slack/types';
 import { startWebhookServer } from '../src/jira/webhook.js';
-import { AUTOPILOT_OPTION_ACTION, decisionBlocks, ASSISTANT_TRANSITION_ACTION, replyDraftBlocks, replyEditView, transitionConfirmBlocks, triageBlocks } from '../src/slack/blocks.js';
+import { ASSISTANT_FIX_ACTION, fixConfirmBlocks, AUTOPILOT_OPTION_ACTION, decisionBlocks, ASSISTANT_TRANSITION_ACTION, replyDraftBlocks, replyEditView, transitionConfirmBlocks, triageBlocks } from '../src/slack/blocks.js';
 import type { ReplyDraftRecord } from '../src/store.js';
 import type { TriageSummary } from '../src/types.js';
 
@@ -296,6 +296,20 @@ describe('Slack blocks', () => {
     const values = actions.elements.map((e) => JSON.parse((e as { value: string }).value));
     assert.deepEqual(values, [{ issueKey: 'B2C-1', index: 0 }, { issueKey: 'B2C-1', index: 1 }, { issueKey: 'B2C-1', index: -1 }]);
     assert.ok(actions.elements.every((e) => (e as { action_id: string }).action_id.startsWith(AUTOPILOT_OPTION_ACTION)));
+  });
+
+  it('助手提议修复的确认按钮', () => {
+    const blocks = fixConfirmBlocks('B2C-1', '手机全屏页立即显示 X');
+    const text = JSON.stringify(blocks);
+    assert.match(text, /B2C-1/);
+    assert.match(text, /手机全屏页立即显示 X/);
+    assert.match(text, /worktree|PR/);
+    const actions = blocks.find((b) => b.type === 'actions');
+    assert.ok(actions && actions.type === 'actions');
+    const btn = actions.elements[0] as { action_id: string; value: string; confirm?: unknown };
+    assert.equal(btn.action_id, ASSISTANT_FIX_ACTION);
+    assert.deepEqual(JSON.parse(btn.value), { issueKey: 'B2C-1' });
+    assert.ok(btn.confirm, '点之前再确认一次');
   });
 
   it('改状态的确认按钮', () => {
