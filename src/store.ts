@@ -95,7 +95,7 @@ export interface State {
   digest?: DigestState;
   budget?: BudgetState;
   /** 自动驾驶的设置 */
-  autopilot?: { paused?: boolean; realtime?: boolean; lastSummaryDate?: Partial<Record<'noon' | 'evening', string>> };
+  autopilot?: { paused?: boolean; realtime?: boolean; lastSummaryDate?: Partial<Record<'noon' | 'evening', string>>; lastSummaryAt?: string };
   /** 自动驾驶做过的每件事（总结用），最多 500 条 */
   autopilotLog?: AutopilotLogEntry[];
   /** 范围外被 @ 时已经提醒过的评论 id（去重，最多 500 个） */

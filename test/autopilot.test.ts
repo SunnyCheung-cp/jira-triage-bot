@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createJudge } from '../src/autopilot/judge.js';
+import { createSummaryJob, renderSummary } from '../src/autopilot/summary.js';
 import { appendLog, decideAction, repliesToday, type JudgePlan } from '../src/autopilot/policy.js';
 import { JiraClient } from '../src/jira/client.js';
 import { ALICE, FakeJira } from './fakeJira.js';
 import { ScriptedLlm, use } from './scriptedLlm.js';
 import { isDueAt } from '../src/digest/schedule.js';
-import { Store } from '../src/store.js';
+import { Store, type AutopilotLogEntry } from '../src/store.js';
 
 const plan = (x: Partial<JudgePlan>): JudgePlan => ({ kind: 'reply', confidence: '高', commitment: false, summary: 's', reply: 'r', ...x });
 const ctx = { enabled: true, repliesToday: 0, project: 'B2C' };
@@ -100,5 +101,48 @@ describe('createJudge', () => {
     const p = await t.judge(t.e);
     assert.equal(p.question, 'Q?');
     assert.match(JSON.stringify(t.llm.requests[1]!.messages.at(-1)), /格式有误/);
+  });
+});
+
+describe('autopilot summary', () => {
+  const entry = (kind: AutopilotLogEntry['kind'], key: string, text: string, url?: string, at = '2026-12-09T03:00:00.000Z'): AutopilotLogEntry => ({ at, key, title: `${key} 标题`, kind, text, ...(url ? { url } : {}) });
+
+  it('四块，空的不显示，带链接', () => {
+    const text = renderSummary(
+      [
+        entry('reply', 'B2C-1', '回复了 Alice：按设计如此', 'https://j/c1'),
+        entry('fix', 'B2C-2', '修了倒计时', 'https://github.com/o/r/pull/9'),
+        entry('ask', 'B2C-3', '要不要答应周五'),
+        entry('fyi', 'B2C-4', '状态流转到 STG'),
+        entry('fyi', 'B2C-0', '太早的', undefined, '2026-12-08T01:00:00.000Z'),
+      ],
+      { since: '2026-12-09T00:00:00.000Z', label: '12:00', issueUrl: (k) => `https://j/browse/${k}` },
+    );
+    assert.match(text, /🤖 \*12:00 总结\*/);
+    assert.match(text, /✅ 我回复了（1）[\s\S]*B2C-1[\s\S]*<https:\/\/j\/c1\|评论>/);
+    assert.match(text, /🛠 我修了（1）[\s\S]*<https:\/\/github.com\/o\/r\/pull\/9\|PR>/);
+    assert.match(text, /❓ 等你决定（1）[\s\S]*B2C-3/);
+    assert.match(text, /👀 知会（1）[\s\S]*B2C-4/);
+    assert.doesNotMatch(text, /B2C-0/);
+  });
+
+  it('等你决定只列还没选的；全空时一句话', () => {
+    const t = renderSummary([], { since: '2026-12-09T00:00:00.000Z', label: '18:00', issueUrl: (k) => k });
+    assert.match(t, /这段时间没有新动静/);
+  });
+
+  it('12 点和 18 点各发一次，醒来补发，手动发不影响', async () => {
+    const store = new Store(join(mkdtempSync(join(tmpdir(), 'sum-')), 'state.json'));
+    const sent: string[] = [];
+    let now = sh('2026-12-09T12:05:00');
+    const job = createSummaryJob({ store, send: async (t) => void sent.push(t), now: () => now, issueUrl: (k) => k });
+    await job.sendNow();
+    assert.equal(sent.length, 1);
+    assert.equal(await job.maybeSend(), true, '手动发不算 12 点那次');
+    assert.equal(await job.maybeSend(), false);
+    now = sh('2026-12-09T19:30:00');
+    assert.equal(await job.maybeSend(), true);
+    assert.match(sent.at(-1)!, /18:00 总结/);
+    assert.equal(await job.maybeSend(), false);
   });
 });
