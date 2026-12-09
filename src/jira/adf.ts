@@ -101,7 +101,8 @@ export function textToAdf(text: string): AdfNode {
     }
   }
   flush();
-  return { type: 'doc', attrs: { version: 1 }, content };
+  // ADF：version 在顶层，doc 节点没有 attrs（放进 attrs 会被 Jira 以 INVALID_INPUT 拒绝）
+  return { version: 1, type: 'doc', content };
 }
 
 /** ADF 里被 @ 的账号 id（mention 节点的 attrs.id） */

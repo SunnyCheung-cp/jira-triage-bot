@@ -11,6 +11,8 @@ export interface AdfNode {
   text?: string;
   content?: AdfNode[];
   attrs?: Record<string, unknown>;
+  /** 只有 doc 根节点有：ADF 版本，固定 1 */
+  version?: number;
   /** 文本标记：strong / code 等 */
   marks?: { type: string }[];
 }

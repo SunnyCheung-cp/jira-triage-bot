@@ -34,6 +34,20 @@ describe('adfToText', () => {
   });
 });
 
+describe('textToAdf 符合 Jira 的 ADF 格式', () => {
+  it('version 在顶层，doc 没有 attrs，也没有空文本节点', () => {
+    const doc = textToAdf('Hi `a` **b**\n\n## T\n- x\n\nend') as unknown as Record<string, unknown>;
+    assert.equal(doc.version, 1);
+    assert.equal(doc.type, 'doc');
+    assert.equal(doc.attrs, undefined);
+    const walk = (n: { type: string; text?: string; content?: unknown[] }) => {
+      if (n.type === 'text') assert.ok(n.text && n.text.length > 0, '空文本节点');
+      (n.content as (typeof n)[] | undefined)?.forEach(walk);
+    };
+    walk(doc as never);
+  });
+});
+
 describe('textToAdf 粗体和代码', () => {
   it('单独一行的 **标题** 变成小标题，行内 **粗体** 和 `代码` 带格式', () => {
     const doc = textToAdf('**Root Cause**\nStage 4 has no `promotion_id`, which is **expected**.');
