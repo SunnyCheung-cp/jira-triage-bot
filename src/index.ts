@@ -1,10 +1,12 @@
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
-import { config, fixBases, jiraEnabled, llmEnabled } from './config.js';
+import { config, fixBases, jiraEnabled, llmEnabled, modelPrices } from './config.js';
+import { createBudget } from './budget/budget.js';
+import { installCrashHandlers } from './crash.js';
 import { createDigest } from './digest/digest.js';
 import { realExec } from './fix/exec.js';
-import { evaluateAutoFix } from './fix/gate.js';
+import { evaluateAutoFix, planAfterAnalysis } from './fix/gate.js';
 import { createFixer, resetInterruptedFixes } from './fix/pipeline.js';
 import { JiraClient } from './jira/client.js';
 import type { IssueChangedEvent } from './jira/watcher.js';
@@ -26,7 +28,8 @@ import {
   slackApp,
   type MessageRef,
 } from './slack/app.js';
-import { patchIssue, recordUsage, Store } from './store.js';
+import { patchIssue, recordUsage, Store, type UsageKind } from './store.js';
+import type { Usage } from './llm/types.js';
 import type { Decision } from './types.js';
 import { createAnalyzer } from './triage/analyze.js';
 
@@ -53,6 +56,23 @@ const jira = jiraEnabled
   ? new JiraClient({ baseUrl: config.JIRA_BASE_URL!, email: config.JIRA_EMAIL!, apiToken: config.JIRA_API_TOKEN! })
   : undefined;
 
+/** 每日美元预算：80% / 100% 私信提醒，超出后暂停分析和修复 */
+const budget = createBudget({
+  store,
+  limitUsd: config.DAILY_BUDGET_USD,
+  models: { analysis: config.ANALYSIS_MODEL, fix: config.FIX_MODEL, draft: config.ANALYSIS_MODEL },
+  overrides: modelPrices,
+  notify: async (text) => {
+    await sendText(text);
+  },
+});
+
+/** 每次 Agent 跑完：记进汇总用量和当日花费 */
+const track = (kind: UsageKind) => (u: Usage) => {
+  recordUsage(store, kind, u);
+  budget.record(kind, u);
+};
+
 const analyze = llm
   ? createAnalyzer({
       llm,
@@ -65,7 +85,7 @@ const analyze = llm
         maxInputTokens: config.ANALYSIS_MAX_INPUT_TOKENS,
         maxTokensPerTurn: 8_000,
       },
-      onUsage: (u) => recordUsage(store, 'analysis', u),
+      onUsage: track('analysis'),
     })
   : undefined;
 
@@ -73,7 +93,7 @@ const replyFlow = createReplyFlow({
   store,
   jira,
   drafter: llm
-    ? createReplyDrafter({ llm, model: config.ANALYSIS_MODEL, onUsage: (u) => recordUsage(store, 'draft', u) })
+    ? createReplyDrafter({ llm, model: config.ANALYSIS_MODEL, onUsage: track('draft') })
     : undefined,
 });
 
@@ -104,7 +124,7 @@ const fixer = llm
         maxInputTokens: config.FIX_MAX_INPUT_TOKENS,
         maxTokensPerTurn: 16_000,
       },
-      onUsage: (u) => recordUsage(store, 'fix', u),
+      onUsage: track('fix'),
     })
   : undefined;
 
@@ -114,9 +134,11 @@ const digest = createDigest({
   jira,
   scopeJql: config.JIRA_SCOPE_JQL,
   send: async (text) => {
-    await sendText(text);
+    await sendText(`${text}\n${budget.todayLine()}`);
   },
 });
+
+onCommand(/^(?:budget|预算)$/i, '`预算` 查看今天的 AI 花费', async () => budget.statusText());
 let digestTimer: NodeJS.Timeout | undefined;
 
 function startDigest(): void {
@@ -144,8 +166,12 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
   };
 
   let ref: MessageRef;
-  if (!analyze) {
+  const overBudget = analyze ? budget.blockedReason() : undefined;
+  if (!analyze || overBudget) {
     ref = await sendChangeNotice(notice);
+    if (overBudget) {
+      await replyInThread(ref, `💰 ${overBudget}，这次没有做 AI 分析。明天可以私信 \`分析 ${e.issue.key}\`。`);
+    }
   } else {
     ref = await sendText(`🔍 正在分析 <${e.url}|${e.issue.key}> ${e.issue.fields.summary}…`);
     try {
@@ -160,14 +186,16 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
             exec: realExec,
           })
         : undefined;
-      await sendTriage(summary, ref, gate?.ok ? { autoFixing: true } : { note: gate?.reason });
+      // 这次分析本身可能刚好把预算用完：那就不显示"正在修复"，保留按钮
+      const plan = planAfterAnalysis(gate, budget.blockedReason());
+      await sendTriage(summary, ref, plan.card);
       // 点「回复」/ 修复时要用分析结果；修复流程要在卡片线程里发进度，slack 也先存上
       patchIssue(store, e.issue, {
         triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) },
         slack: ref,
       });
       // handleChange 本身就在 watcher 的串行队列里，直接 await 即可
-      if (gate?.ok && fixer) await autoFix(e.issue.key);
+      if (plan.autoFix && fixer) await autoFix(e.issue.key);
     } catch (err) {
       logger.error({ err, key: e.issue.key }, 'AI 分析失败');
       await sendChangeNotice(notice, ref);
@@ -180,6 +208,13 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
 
 /** 自动修复出错只提醒，不能让 watcher 以为通知失败而重新分析 */
 async function autoFix(key: string): Promise<void> {
+  const overBudget = budget.blockedReason();
+  if (overBudget) {
+    await threadUi(key)
+      .say(`💰 ${overBudget}，这次不自动修复。明天私信「分析 ${key}」出新卡片后可以点「修复」。`)
+      .catch(() => undefined);
+    return;
+  }
   try {
     await fixer!.fix(key, threadUi(key));
   } catch (err) {
@@ -213,9 +248,20 @@ onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
     await reply('Jira 监控未启用，没法修复（.env 里的 Jira 配置还没填全）');
     return;
   }
+  const overBudget = budget.blockedReason();
+  if (overBudget) {
+    await reply(`💰 ${overBudget}，修复先暂停。`);
+    return;
+  }
   recordDecision(issueKey, 'fix');
   const ui = replyUiAt(channel, threadTs);
   const queued = watcher.enqueueJob(issueKey, async () => {
+    // 排队期间预算可能已经用完
+    const blockedNow = budget.blockedReason();
+    if (blockedNow) {
+      await ui.say(`💰 ${blockedNow}，这次修复没有开始。`).catch(() => undefined);
+      return;
+    }
     fixThreads.set(issueKey, ui);
     try {
       await fixer.fix(issueKey, ui);
@@ -282,6 +328,13 @@ function setupJira(): string {
 }
 
 async function main(): Promise<void> {
+  installCrashHandlers({
+    notify: async (text) => {
+      await sendText(text);
+    },
+    exit: (code) => process.exit(code),
+    log: (err) => logger.fatal({ err }, '未捕获的错误，即将退出'),
+  });
   // 上次进程退出时还在跑的修复：改成失败，重修时照常清理留下的 worktree
   const interrupted = resetInterruptedFixes(store);
   if (interrupted.length) logger.warn({ interrupted }, '上次修复被进程重启中断');
@@ -292,7 +345,7 @@ async function main(): Promise<void> {
   const fixStatus = fixer ? `自动修复：${config.AUTO_FIX ? '开' : '关（可手动点修复）'}` : '修复未启用';
   const interruptedNote = interrupted.length ? `\n⚠️ 上次修复被重启中断：${interrupted.join('、')}（私信「分析 KEY」出新卡片后再点「修复」，会先清理上次留下的 worktree）` : '';
   await sendText(
-    `🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus} · ${fixStatus} · 每日汇总：工作日 10:00${interruptedNote}`,
+    `🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus} · ${fixStatus} · 每日汇总：工作日 10:00 · 每日预算：${config.DAILY_BUDGET_USD > 0 ? `$${config.DAILY_BUDGET_USD}` : '不限'}${interruptedNote}`,
   );
   startDigest();
 }

@@ -13,7 +13,8 @@ export interface ExecResult {
 export type Exec = (
   cmd: string,
   args: string[],
-  opts: { cwd: string; timeoutMs: number }
+  /** env：给了就只用它（再加 CI=1），不继承进程的环境变量 */
+  opts: { cwd: string; timeoutMs: number; env?: Record<string, string> }
 ) => Promise<ExecResult>;
 
 /**
@@ -25,11 +26,7 @@ export const realExec: Exec = async (cmd, args, opts) => {
       cwd: opts.cwd,
       timeout: opts.timeoutMs,
       maxBuffer: 50 * 1024 * 1024, // 50MB
-      env: {
-        ...process.env,
-        CI: '1',
-        GIT_TERMINAL_PROMPT: '0',
-      },
+      env: opts.env ? { ...opts.env, CI: '1' } : { ...process.env, CI: '1', GIT_TERMINAL_PROMPT: '0' },
     });
     return { code: 0, stdout, stderr, timedOut: false };
   } catch (err: any) {

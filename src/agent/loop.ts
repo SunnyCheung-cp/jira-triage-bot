@@ -59,7 +59,12 @@ export async function runAgent<T>(opts: RunAgentOptions<T>): Promise<AgentResult
   try {
     return await runAgentInner(opts, (u) => (total = u));
   } finally {
-    opts.onUsage?.(total);
+    try {
+      opts.onUsage?.(total);
+    } catch (err) {
+      // 记账失败不能盖掉 Agent 自己的结果或错误
+      logger.warn({ err }, '记录 token 用量失败');
+    }
   }
 }
 

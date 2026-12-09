@@ -5,5 +5,9 @@ set -e
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 cd "$(dirname "$0")/.."
 mkdir -p data/logs
+# 超过 10MB 就轮转一次，只留一份旧日志
+if [ -f data/logs/bot.log ] && [ "$(stat -f%z data/logs/bot.log)" -gt 10485760 ]; then
+  mv -f data/logs/bot.log data/logs/bot.log.1
+fi
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') starting" >> data/logs/bot.log
 exec npx --no-install tsx src/index.ts >> data/logs/bot.log 2>&1

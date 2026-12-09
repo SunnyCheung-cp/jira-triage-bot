@@ -38,6 +38,10 @@ src/
 ├── fix/checks.ts     # typecheck baseline vs after, ESLint on changed files
 ├── fix/prompts.ts    # fix prompts, submit_fix schema, PR body
 ├── fix/pipeline.ts   # worktree → agent → checks → commit → push → PR → Jira comment; resetInterruptedFixes
+├── budget/pricing.ts # $/MTok per model family, costUsd, MODEL_PRICES parsing
+├── budget/budget.ts  # daily USD budget: record / blockedReason / alerts at 80% and 100%
+├── crash.ts          # uncaught error → DM → exit 1 (launchd restarts)
+├── envBool.ts        # true/false env parsing (empty = default)
 ├── digest/schedule.ts # pure: Shanghai date, isDigestDue (weekdays ≥ 10:00, once a day)
 ├── digest/digest.ts  # digest groups + text, createDigest (maybeSend / sendNow)
 ├── triage/analyze.ts # prompts, submit_triage schema, report file, TriageSummary
@@ -82,6 +86,9 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - Jira writes: (1) the owner clicks 「发送到 Jira」 on a reply draft — one comment, plus a move to
   `In Progress` for fix-type replies; (2) a fix that opened a PR — one comment with the PR links, and a
   move to `In Progress` only when the status category is `new`. Nothing else writes to Jira.
+- Budget: every agent run reports usage through `onUsage`; `budget.record` prices it. When
+  `blockedReason()` is set, don't start analyses or fixes (reply drafts are allowed). Checks (`tsc` /
+  `eslint`) run with `CHECK_ENV_KEYS` only — never pass the bot's env to commands that execute repo code.
 - User-facing Slack text is Chinese; code, comments for APIs and commits are English-or-Chinese as
   already used in the file.
 - Commits: Conventional Commits, one-line subject, no `Co-Authored-By` / "Generated with" lines.

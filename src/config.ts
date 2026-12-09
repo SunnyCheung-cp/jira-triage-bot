@@ -1,11 +1,27 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { parseModelPrices } from './budget/pricing.js';
+import { blankToUndefined, boolEnv } from './envBool.js';
 import { parseFixBases } from './fix/repos.js';
 
 const optional = z
   .string()
   .optional()
   .transform((v) => (v ? v : undefined));
+
+/** true / false；没设或空值用默认值 */
+const boolean = (fallback: boolean) =>
+  z
+    .string()
+    .optional()
+    .transform((v, ctx) => {
+      try {
+        return boolEnv(v, fallback);
+      } catch (err) {
+        ctx.addIssue({ code: 'custom', message: (err as Error).message });
+        return z.NEVER;
+      }
+    });
 
 const schema = z.object({
   SLACK_BOT_TOKEN: z.string().startsWith('xoxb-', 'SLACK_BOT_TOKEN 应以 xoxb- 开头'),
@@ -21,10 +37,7 @@ const schema = z.object({
   POLL_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(120).default(5),
   JIRA_SCOPE_JQL: z.string().default('assignee = currentUser() AND statusCategory != Done'),
   /** 是否忽略我自己的改动（自己加评论、改状态不提醒） */
-  IGNORE_OWN_CHANGES: z
-    .enum(['true', 'false'])
-    .default('true')
-    .transform((v) => v === 'true'),
+  IGNORE_OWN_CHANGES: boolean(true),
   JIRA_WEBHOOK_SECRET: optional,
   PORT: z.coerce.number().int().positive().default(3000),
   DATA_DIR: z.string().default('./data'),
@@ -40,19 +53,25 @@ const schema = z.object({
   WORKSPACE_DIR: z.string().default('/Users/cpuser/Desktop/office/project/career'),
 
   // M4 自动修复：AUTO_FIX=true 时，满足门槛的任务分析完直接修；否则只能手动点「修复」
-  AUTO_FIX: z
-    .enum(['true', 'false'])
-    .default('false')
-    .transform((v) => v === 'true'),
+  AUTO_FIX: boolean(false),
   /** 单次修复的上限：轮数、累计输入 token */
   FIX_MAX_TURNS: z.coerce.number().int().min(3).max(100).default(40),
   FIX_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(3_000_000),
+  /** M6 每日 AI 花费上限（美元，上海时区自然日），0 = 不限 */
+  DAILY_BUDGET_USD: z.preprocess(blankToUndefined, z.coerce.number().min(0).default(100)),
+  /** 覆盖内置单价（$/百万 token），例如填 Bedrock 的实际价格；JSON，键是 sonnet / opus / haiku / fable */
+  MODEL_PRICES: optional,
 
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 });
 
 const parsed = schema
   .superRefine((c, ctx) => {
+    try {
+      parseModelPrices(c.MODEL_PRICES);
+    } catch (err) {
+      ctx.addIssue({ code: 'custom', path: ['MODEL_PRICES'], message: (err as Error).message });
+    }
     if (c.TRIGGER_MODE === 'webhook' && (!c.JIRA_WEBHOOK_SECRET || c.JIRA_WEBHOOK_SECRET.length < 16)) {
       ctx.addIssue({ code: 'custom', path: ['JIRA_WEBHOOK_SECRET'], message: 'webhook 模式需要至少 16 位的密钥' });
     }
@@ -65,6 +84,7 @@ if (!parsed.success) {
 }
 
 export const config = parsed.data;
+export const modelPrices = parseModelPrices(config.MODEL_PRICES);
 export type Config = typeof config;
 
 export const jiraEnabled = Boolean(config.JIRA_BASE_URL && config.JIRA_EMAIL && config.JIRA_API_TOKEN);

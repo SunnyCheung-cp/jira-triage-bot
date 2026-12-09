@@ -56,9 +56,19 @@ export interface DigestState {
   outputTokens: number;
 }
 
+/** 当天（上海时区）的 AI 花费，跨天由 budget 模块清零 */
+export interface BudgetState {
+  date: string;
+  usd: number;
+  byKind: Record<UsageKind, number>;
+  warned80?: boolean;
+  warned100?: boolean;
+}
+
 export interface State {
   myAccountId?: string;
   digest?: DigestState;
+  budget?: BudgetState;
   /** 上次成功轮询的开始时间（ISO） */
   lastPollAt?: string;
   issues: Record<string, IssueRecord>;

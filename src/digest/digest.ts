@@ -27,6 +27,9 @@ const ADVICE: Record<Recommendation, string> = {
 
 const MAX_PER_GROUP = 15;
 
+/** Slack mrkdwn 里 & < > 必须转义，否则标题里的尖括号会被当成链接语法 */
+const escapeMrkdwn = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 /** 按状态把任务分成四组；openKeys 为 undefined（Jira 查询失败）时不过滤 */
 export function collectDigest(state: State, openKeys: Set<string> | undefined, issueUrl: (key: string) => string): DigestGroups {
   const g: DigestGroups = { decide: [], prs: [], failed: [], deferred: [] };
@@ -75,7 +78,7 @@ export function renderDigest(g: DigestGroups, usage: DigestState | undefined, op
     lines.push('', `*${title}（${items.length}）*`);
     for (const i of items.slice(0, MAX_PER_GROUP)) {
       const link = i.url ? `<${i.url}|${i.key}>` : i.key;
-      lines.push(`• ${link} ${i.title}${i.note ? ` — ${i.note}` : ''}`);
+      lines.push(`• ${link} ${escapeMrkdwn(i.title)}${i.note ? ` — ${escapeMrkdwn(i.note)}` : ''}`);
     }
     if (items.length > MAX_PER_GROUP) lines.push(`…还有 ${items.length - MAX_PER_GROUP} 条`);
   }

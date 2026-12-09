@@ -112,3 +112,13 @@ export async function evaluateAutoFix(input: EvaluateInput): Promise<GateResult>
   if (!localBranch) return { ok: false, reason: `${pre.repo} 本地不在任何分支上（detached HEAD）` };
   return autoFixGate({ triage, fix, autoFix, localBranch, base });
 }
+
+/** 分析完以后：卡片显示什么、要不要自动修。预算用完时不显示"正在修复"，保留按钮 */
+export function planAfterAnalysis(
+  gate: GateResult | undefined,
+  overBudget: string | undefined,
+): { card: { autoFixing?: boolean; note?: string }; autoFix: boolean } {
+  if (gate?.ok && overBudget) return { card: { note: `${overBudget}，这次不自动修复` }, autoFix: false };
+  if (gate?.ok) return { card: { autoFixing: true }, autoFix: true };
+  return { card: { note: gate?.reason }, autoFix: false };
+}

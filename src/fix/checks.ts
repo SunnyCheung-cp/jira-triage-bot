@@ -1,6 +1,18 @@
 import type { Exec } from './exec.js';
 import { REPO_CHECKS } from './repos.js';
 
+/** tsc / eslint 会执行仓库里的代码（配置、插件），只给它们跑起来必需的环境变量，不带任何 token */
+export const CHECK_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'LANG'];
+
+function checkEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const k of CHECK_ENV_KEYS) {
+    const v = process.env[k];
+    if (v) env[k] = v;
+  }
+  return env;
+}
+
 /**
  * 解析 TypeScript 编译器输出中的错误，按文件计数
  * 匹配格式：src/a.ts(1,2): error TS2322: ...
@@ -41,7 +53,7 @@ export async function runTypecheck(
     return { ok: false, total: 0, byFile: new Map(), error: `仓库 ${repo} 未在检查表里` };
   }
 
-  const result = await exec('npx', check.typecheck, { cwd: dir, timeoutMs: 300_000 });
+  const result = await exec('npx', check.typecheck, { cwd: dir, timeoutMs: 300_000, env: checkEnv() });
 
   // 超时
   if (result.timedOut) {
@@ -110,7 +122,7 @@ export async function runLint(exec: Exec, dir: string, files: string[]): Promise
   const result = await exec(
     'npx',
     ['--no-install', 'eslint', '--format', 'json', ...fileArgs],
-    { cwd: dir, timeoutMs: 120_000 }
+    { cwd: dir, timeoutMs: 120_000, env: checkEnv() }
   );
 
   // 解析 JSON
