@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { createJudge } from '../src/autopilot/judge.js';
 import { createSummaryJob, renderSummary } from '../src/autopilot/summary.js';
 import { sweepCandidates } from '../src/autopilot/sweep.js';
+import { isFixedStage } from '../src/release/board.js';
 import { appendLog, decideAction, repliesToday, resolveOption, type JudgePlan } from '../src/autopilot/policy.js';
 import { JiraClient } from '../src/jira/client.js';
 import { ALICE, FakeJira } from './fakeJira.js';
@@ -217,7 +218,7 @@ describe('sweepCandidates', () => {
       summary: key,
       created: 'x',
       updated: opts.updated ?? '2026-12-09T10:00:00.000+0800',
-      status: { name: opts.done ? 'Closed' : 'In STG', statusCategory: { key: opts.done ? 'done' : 'indeterminate' } },
+      status: { name: opts.done ? 'Closed' : 'In Progress', statusCategory: { key: opts.done ? 'done' : 'indeterminate' } },
       assignee: opts.mine === false ? { accountId: 'alice', displayName: 'Alice' } : { accountId: 'me-1', displayName: 'Sunny' },
     },
   });
@@ -243,6 +244,21 @@ describe('sweepCandidates', () => {
       issue('B2C-8', { done: true }),
     ]).map((i) => i.key);
     assert.deepEqual(keys, ['B2C-1', 'B2C-3']);
+  });
+
+  it('已经到 STG（及之后）的算修好了，不扫', () => {
+    const at = (status: string) => ({ ...issue('B2C-9'), fields: { ...issue('B2C-9').fields, status: { name: status, statusCategory: { key: 'indeterminate' } } } });
+    const state = { myAccountId: 'me-1', issues: {} };
+    assert.deepEqual(sweepCandidates(state, [at('In STG'), at('QA PASSED'), at('IN PROD')]), []);
+    assert.equal(sweepCandidates(state, [at('In Progress')]).length, 1);
+    assert.equal(sweepCandidates(state, [at('Selected for Development')]).length, 1);
+  });
+});
+
+describe('isFixedStage', () => {
+  it('In STG、QA PASSED、IN PROD 和已完成都算修好了', () => {
+    for (const s of ['In STG', 'in stg', 'QA PASSED', 'IN PROD', 'Closed']) assert.equal(isFixedStage(s), true, s);
+    for (const s of ['Backlog', 'In Progress', 'IN DEV', 'Selected for Development', '未知']) assert.equal(isFixedStage(s), false, s);
   });
 });
 

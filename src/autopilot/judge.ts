@@ -65,6 +65,7 @@ const SYSTEM = `你是 Sunny（前端工程师）的 Jira 自动驾驶助手。S
 - ask：需要 Sunny 决定——需求不清、多个方案取舍、要改别的仓库、风险高，或任何表态（承诺时间、改需求、关闭 / 不修、把工作推给别人）。给出问题和 2-3 个选项；适合回复的选项附上回复全文。
 - fyi：不需要做任何事（FYI、和 Sunny 无关、只是状态流转）。
 - confidence：只有事实都查实、你很确定时才写"高"。commitment 如实填写。
+- 任务已经在 In STG / QA PASSED / IN PROD：说明已经修好上了测试环境。除非评论里有人明确说还有问题，否则选 fyi，不要 ask。
 - 不要编造；查不到就选 ask 或 fyi。`;
 
 const skillBody = (raw: string) => raw.replace(/^---\n[\s\S]*?\n---\n/, '').trim();

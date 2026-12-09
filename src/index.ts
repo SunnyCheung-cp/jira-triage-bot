@@ -23,7 +23,7 @@ import { createReplyDrafter } from './reply/draft.js';
 import { latestActivity, noticeLines, planNotice, routeChange, threadBackfill } from './notify/notice.js';
 import { createReplyFlow, type ReplyUi } from './reply/flow.js';
 import type { NoticeView } from './slack/blocks.js';
-import { buildBoard } from './release/board.js';
+import { buildBoard, isFixedStage } from './release/board.js';
 import { createAssistant } from './assistant/assistant.js';
 import { createJudge } from './autopilot/judge.js';
 import { appendLog, decideAction, repliesToday, resolveOption, type JudgeOption, type JudgePlan } from './autopilot/policy.js';
@@ -437,6 +437,12 @@ async function autopilotHandle(e: IssueChangedEvent): Promise<void> {
   const title = e.issue.fields.summary;
   // 发提醒失败不能让这次轮询中断
   if (store.get().autopilot?.realtime) await sendNotice(e, { buttons: true }).catch((err: unknown) => logger.warn({ err }, '实时提醒发送失败'));
+  // 已经到 STG（或之后）= 修好了：只是状态 / 字段变化就记一笔，不调模型、不问你；有人评论（比如 QA 说还有问题）照常判断
+  const stage = e.issue.fields.status?.name ?? '';
+  if (isFixedStage(stage) && !e.changes.some((c) => c.kind === 'comment')) {
+    log(key, title, 'fyi', `${stage}：${e.changes.map((c) => c.detail).join('；').slice(0, 150)}`);
+    return;
+  }
   const overBudget = budget.blockedReason();
   if (overBudget) {
     log(key, title, 'fyi', `${overBudget}，这次变化没处理：${e.changes.map((c) => c.detail).join('；').slice(0, 200)}`);

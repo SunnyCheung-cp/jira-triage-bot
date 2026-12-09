@@ -19,6 +19,12 @@ function rank(status: string): number {
 
 const isDone = (i: JiraIssue) => i.fields.status?.statusCategory?.key === 'done';
 
+/** 到了 In STG（或之后：QA PASSED / IN PROD / Closed）就说明已经修好上了测试环境 */
+export function isFixedStage(status: string): boolean {
+  const i = STATUS_ORDER.findIndex((s) => s.toLowerCase() === status.toLowerCase());
+  return i >= STG_INDEX;
+}
+
 export function relativeTime(at: string, now: Date): string {
   const minutes = Math.floor((now.getTime() - jiraTime(at)) / 60_000);
   if (minutes < 1) return '刚刚';
