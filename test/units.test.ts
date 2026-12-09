@@ -6,7 +6,7 @@ import type { JiraIssue } from '../src/jira/types.js';
 import { effectiveScope } from '../src/jira/scope.js';
 import type { KnownBlock } from '@slack/types';
 import { startWebhookServer } from '../src/jira/webhook.js';
-import { ASSISTANT_TRANSITION_ACTION, replyDraftBlocks, replyEditView, transitionConfirmBlocks, triageBlocks } from '../src/slack/blocks.js';
+import { AUTOPILOT_OPTION_ACTION, decisionBlocks, ASSISTANT_TRANSITION_ACTION, replyDraftBlocks, replyEditView, transitionConfirmBlocks, triageBlocks } from '../src/slack/blocks.js';
 import type { ReplyDraftRecord } from '../src/store.js';
 import type { TriageSummary } from '../src/types.js';
 
@@ -265,6 +265,36 @@ describe('Slack blocks', () => {
     const actions = replyDraftBlocks('B2C-1', d).find((b) => b.type === 'actions');
     assert.ok(actions && actions.type === 'actions');
     assert.deepEqual(actions.elements.map((e) => ('action_id' in e ? e.action_id : '')), ['reply_send', 'reply_edit']);
+  });
+
+  it('决策卡：问题、建议、选项按钮和「我自己处理」', () => {
+    const blocks = decisionBlocks({
+      issueKey: 'B2C-1',
+      title: 't',
+      url: 'https://j/browse/B2C-1',
+      why: '涉及表态，需要你决定',
+      plan: {
+        kind: 'reply',
+        confidence: '高',
+        commitment: true,
+        summary: 'Vishal 要求周五前上线',
+        reply: '@Vishal Naikawadi Friday works.',
+        question: '要答应周五吗？',
+        options: [
+          { label: '答应周五', action: 'reply', reply: '@Vishal Naikawadi Friday works.' },
+          { label: '暂缓', action: 'defer' },
+        ],
+      },
+    });
+    const text = JSON.stringify(blocks);
+    assert.match(text, /要答应周五吗？/);
+    assert.match(text, /涉及表态/);
+    assert.match(text, /Friday works/);
+    const actions = blocks.find((b) => b.type === 'actions');
+    assert.ok(actions && actions.type === 'actions');
+    const values = actions.elements.map((e) => JSON.parse((e as { value: string }).value));
+    assert.deepEqual(values, [{ issueKey: 'B2C-1', index: 0 }, { issueKey: 'B2C-1', index: 1 }, { issueKey: 'B2C-1', index: -1 }]);
+    assert.ok(actions.elements.every((e) => (e as { action_id: string }).action_id.startsWith(AUTOPILOT_OPTION_ACTION)));
   });
 
   it('改状态的确认按钮', () => {

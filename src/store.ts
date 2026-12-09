@@ -30,6 +30,8 @@ export interface IssueRecord {
   notice?: { channel: string; ts: string; count: number; lines?: string[] };
   /** 有新动静、你还没处理（看板上的 🔔） */
   unread?: boolean;
+  /** 自动驾驶问你的那张决策卡；doneAt 有值表示已经选过了 */
+  pendingDecision?: { plan: import('./autopilot/policy.js').JudgePlan; channel: string; ts: string; doneAt?: string };
   /** 最近一次变化，看板上的"最新动态" */
   lastActivity?: { by: string; action: string; at: string };
   /** 经办人（汇总里标出别人的任务；自动修复只修自己的） */

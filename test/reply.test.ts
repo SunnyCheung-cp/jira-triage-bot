@@ -171,6 +171,19 @@ describe('createReplyFlow', () => {
     assert.match(JSON.stringify(posted.body), /"type":"mention","attrs":\{"id":"dora-1","text":"@Dora Lo"\}/);
   });
 
+  it('自动回复：直接发出、带 @、记为已发送、不改状态', async () => {
+    const t = setup({ triage: null });
+    t.fake.comment('B2C-1', { accountId: 'dora-1', displayName: 'Dora Lo' }, 'is this expected?');
+    const r = await t.flow.autoSend('B2C-1', '@Dora Lo yes, expected.');
+    assert.match(r.commentUrl, /focusedCommentId=/);
+    const posted = t.fake.issues.get('B2C-1')!.issue.fields.comment!.comments.at(-1)!;
+    assert.match(JSON.stringify(posted.body), /"type":"mention"/);
+    const d = t.store.get().issues['B2C-1']!.replyDraft!;
+    assert.equal(d.kind, 'custom');
+    assert.ok(d.sentAt);
+    assert.equal(t.status(), 'To Do');
+  });
+
   it('need_info 先让你选模版', async () => {
     const t = setup({ triage: { recommendation: 'need_info' } });
     await t.flow.start('B2C-1', t.ui);

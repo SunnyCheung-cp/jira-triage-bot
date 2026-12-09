@@ -1,5 +1,6 @@
 import type { KnownBlock, ModalView } from '@slack/types';
 import { REPLY_KIND_LABEL } from '../reply/draft.js';
+import type { JudgePlan } from '../autopilot/policy.js';
 import type { ReplyDraftRecord } from '../store.js';
 import { DECISION_LABEL, type Decision, type TriageSummary } from '../types.js';
 
@@ -8,6 +9,50 @@ export const ACTION_IDS: Record<Decision, string> = {
   defer: 'triage_defer',
   reply: 'triage_reply',
 };
+
+/** 自动驾驶决策卡上的选项按钮（同一张卡里 action_id 要唯一：后面接序号） */
+export const AUTOPILOT_OPTION_ACTION = 'autopilot_option';
+
+export interface OptionValue {
+  issueKey: string;
+  /** 选项序号；-1 = 我自己处理 */
+  index: number;
+}
+
+export interface DecisionCard {
+  issueKey: string;
+  title: string;
+  url: string;
+  /** 为什么没自动做（规则给出的原因） */
+  why?: string;
+  plan: JudgePlan;
+}
+
+/** 需要你决定：背景、建议、选项；点了就按选项执行 */
+export function decisionBlocks(d: DecisionCard): KnownBlock[] {
+  const p = d.plan;
+  const lines = [`*${escapeText(p.question ?? '这个要怎么处理？')}*`, escapeText(p.summary)];
+  if (d.why) lines.push(`_${escapeText(d.why)}_`);
+  if (p.reply) lines.push(`建议回复：\n>${escapeText(p.reply).replace(/\n/g, '\n>')}`);
+  const options = [...(p.options ?? []).map((o, index) => ({ label: o.label, index })), { label: '🙋 我自己处理', index: -1 }];
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`❓ *<${d.url}|${d.issueKey}>* ${escapeText(d.title)}`) } },
+    { type: 'section', text: { type: 'mrkdwn', text: clip(lines.join('\n')) } },
+    {
+      type: 'actions',
+      block_id: 'triage_decision',
+      elements: options.slice(0, 5).map((o) => ({
+        type: 'button' as const,
+        action_id: `${AUTOPILOT_OPTION_ACTION}_${o.index < 0 ? 'self' : o.index}`,
+        text: { type: 'plain_text' as const, text: o.label.slice(0, 70) },
+        value: JSON.stringify({ issueKey: d.issueKey, index: o.index } satisfies OptionValue),
+        ...(o.index === 0 ? { style: 'primary' as const } : {}),
+      })),
+    },
+  ];
+}
+
+const escapeText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** 助手提议改状态时的确认按钮 */
 export const ASSISTANT_TRANSITION_ACTION = 'assistant_transition';

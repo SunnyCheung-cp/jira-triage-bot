@@ -33,6 +33,8 @@ export interface ReplyFlow {
   /** 返回要在线程里说的话 */
   send(issueKey: string, ui: ReplyUi, fromTs?: string): Promise<string>;
   /** 编辑对话框的初始内容；没有草稿时 undefined */
+  /** 自动驾驶：不经草稿直接发评论（带 @ 转换），记为已发送；不改状态 */
+  autoSend(issueKey: string, text: string): Promise<{ commentUrl: string }>;
   /** 助手按你的话起草的评论：直接成为可编辑、可发送的草稿（发送时不改状态） */
   createDraft(issueKey: string, text: string, ui: ReplyUi): Promise<void>;
   draftText(issueKey: string): string | undefined;
@@ -97,6 +99,23 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
 
   const flow: ReplyFlow = {
     draftText: (key) => record(key)?.replyDraft?.text,
+
+    async autoSend(key, text) {
+      if (!opts.jira) throw new Error('Jira 未启用');
+      if (sending.has(key)) throw new Error(`${key} 正在发送评论`);
+      sending.add(key);
+      try {
+        const { id } = await opts.jira.addComment(key, textToAdf(text, await peopleOf(key)));
+        const commentUrl = opts.jira.commentUrl(key, id);
+        store.update((s) => {
+          s.issues[key] ??= { updated: '', summary: key };
+          s.issues[key].replyDraft = { kind: 'custom', text, channel: '', ts: '', sentAt: new Date().toISOString(), commentUrl };
+        });
+        return { commentUrl };
+      } finally {
+        sending.delete(key);
+      }
+    },
 
     async createDraft(key, text, ui) {
       const ref = await ui.post('✍️ 助手起草的回复');
