@@ -45,6 +45,18 @@ export interface IssueRecord {
   fix?: FixRecord;
 }
 
+export interface AutopilotLogEntry {
+  at: string;
+  key: string;
+  title: string;
+  /** reply 已回复 / fix 已开 PR / ask 等你决定 / fyi 知会 / failed 没做成 */
+  kind: 'reply' | 'fix' | 'ask' | 'fyi' | 'failed';
+  /** 一句中文说明 */
+  text: string;
+  /** 评论或 PR 链接 */
+  url?: string;
+}
+
 export interface ReplyDraftRecord {
   kind: ReplyKind;
   /** 轻量 Markdown，发 Jira 时用 textToAdf 转换 */
@@ -80,6 +92,10 @@ export interface State {
   myAccountId?: string;
   digest?: DigestState;
   budget?: BudgetState;
+  /** 自动驾驶的设置 */
+  autopilot?: { paused?: boolean; realtime?: boolean; lastSummaryDate?: Partial<Record<'noon' | 'evening', string>> };
+  /** 自动驾驶做过的每件事（总结用），最多 500 条 */
+  autopilotLog?: AutopilotLogEntry[];
   /** 范围外被 @ 时已经提醒过的评论 id（去重，最多 500 个） */
   mentionsSeen?: string[];
   /** 当前监控的 release 主任务：它下面的子任务不管分配给谁都会被监控 */

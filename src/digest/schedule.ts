@@ -25,8 +25,13 @@ export function shanghaiDate(now: Date): string {
   return shanghaiParts(now).date;
 }
 
-/** 工作日 10:00 之后、今天还没发过 → 该发了（Mac 睡眠错过的，醒来后会补发） */
-export function isDigestDue(now: Date, lastSentDate: string | undefined): boolean {
+/** 工作日、已过 atHour 点、今天还没发过 → 该发了（Mac 睡眠错过的，醒来后会补发） */
+export function isDueAt(now: Date, atHour: number, lastSentDate: string | undefined): boolean {
   const { date, weekday, hour } = shanghaiParts(now);
-  return weekday >= 1 && weekday <= 5 && hour >= DIGEST_HOUR && lastSentDate !== date;
+  return weekday >= 1 && weekday <= 5 && hour >= atHour && lastSentDate !== date;
+}
+
+/** 每日汇总：工作日 10:00 */
+export function isDigestDue(now: Date, lastSentDate: string | undefined): boolean {
+  return isDueAt(now, DIGEST_HOUR, lastSentDate);
 }
