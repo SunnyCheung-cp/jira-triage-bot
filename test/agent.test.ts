@@ -605,3 +605,37 @@ describe('写文件工具', () => {
     assert.equal(result, 'checks passed');
   });
 });
+
+describe('submit_triage 涉及仓库', () => {
+  it('建议修复但没填仓库：提交被退回，模型补上后通过', async () => {
+    const root = makeWorkspace();
+    const reports = mkdtempSync(join(tmpdir(), 'reports-'));
+    const fake = new FakeJira();
+    fake.addIssue('B2C-9', { summary: 'X 要立刻出现' });
+    const llm = new ScriptedLlm([
+      [use('submit_triage', { ...SUBMISSION, affected_repos: [] })],
+      [use('submit_triage', SUBMISSION)],
+    ]);
+    const analyze = createAnalyzer({
+      llm, model: 'm', workspaceDir: root, reportsDir: reports, displayBaseDir: reports,
+      limits: { maxTurns: 5, maxInputTokens: 1e9, maxTokensPerTurn: 1000 },
+    });
+    const summary = await analyze({ issue: fake.issues.get('B2C-9')!.issue, url: 'u', changes: [], source: 'manual' });
+    assert.deepEqual(summary.affectedRepos, ['web-a']);
+    assert.match(JSON.stringify(llm.requests[1]!.messages.at(-1)), /affected_repos/);
+  });
+
+  it('不建议修复时可以不填仓库', async () => {
+    const root = makeWorkspace();
+    const reports = mkdtempSync(join(tmpdir(), 'reports-'));
+    const fake = new FakeJira();
+    fake.addIssue('B2C-9', { summary: 's' });
+    const llm = new ScriptedLlm([[use('submit_triage', { ...SUBMISSION, affected_repos: [], recommendation: 'need_info' })]]);
+    const analyze = createAnalyzer({
+      llm, model: 'm', workspaceDir: root, reportsDir: reports, displayBaseDir: reports,
+      limits: { maxTurns: 5, maxInputTokens: 1e9, maxTokensPerTurn: 1000 },
+    });
+    const summary = await analyze({ issue: fake.issues.get('B2C-9')!.issue, url: 'u', changes: [], source: 'manual' });
+    assert.deepEqual(summary.affectedRepos, []);
+  });
+});

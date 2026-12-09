@@ -40,6 +40,10 @@ const submitSchema = z.object({
   risk: z.enum(['低', '中', '高']),
   open_questions: z.array(z.string()).default([]),
   report_markdown: z.string().min(1),
+}).refine((s) => s.recommendation !== 'fix' || s.affected_repos.length > 0, {
+  // 修复流程按这个字段建 worktree；空了就没法修
+  message: '建议修复时 affected_repos 必填：写要改代码的仓库目录名（例如 pathfinder-web）',
+  path: ['affected_repos'],
 });
 export type TriageSubmission = z.infer<typeof submitSchema>;
 
@@ -54,7 +58,11 @@ export const SUBMIT_TOOL: ToolSpec = {
       root_cause_confidence: { type: 'string', enum: ['高', '中', '低'] },
       fix_plan: { type: 'string', description: '涉及仓库、文件、改法；有备选方案时一句话说明取舍' },
       impact: { type: 'string', description: '受影响页面/流程、回归风险、埋点事件影响、是否跨仓库' },
-      affected_repos: { type: 'array', items: { type: 'string' } },
+      affected_repos: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '要改代码的仓库目录名（根目录下的仓库名，如 pathfinder-web）。建议修复时必填',
+      },
       recommendation: { type: 'string', enum: ['fix', 'defer', 'close', 'need_info'] },
       recommendation_reason: { type: 'string', description: '一句话理由' },
       effort: { type: 'string', enum: ['S', 'M', 'L'], description: 'S<半天，M 1-2 天，L 更多' },
