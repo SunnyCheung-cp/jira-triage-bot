@@ -162,6 +162,15 @@ describe('createReplyFlow', () => {
     assert.equal(t.store.get().issues['B2C-1']?.replyDraft?.text, 'hi');
   });
 
+  it('发送时把草稿里的 @全名 变成 Jira 的 @', async () => {
+    const t = setup({ triage: null });
+    t.fake.comment('B2C-1', { accountId: 'dora-1', displayName: 'Dora Lo' }, 'should be null');
+    await t.flow.createDraft('B2C-1', '@Dora Lo yes, this is expected.', t.ui);
+    await t.flow.send('B2C-1', t.ui);
+    const posted = t.fake.issues.get('B2C-1')!.issue.fields.comment!.comments.at(-1)!;
+    assert.match(JSON.stringify(posted.body), /"type":"mention","attrs":\{"id":"dora-1","text":"@Dora Lo"\}/);
+  });
+
   it('need_info 先让你选模版', async () => {
     const t = setup({ triage: { recommendation: 'need_info' } });
     await t.flow.start('B2C-1', t.ui);

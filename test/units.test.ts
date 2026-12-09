@@ -48,6 +48,22 @@ describe('textToAdf 符合 Jira 的 ADF 格式', () => {
   });
 });
 
+describe('textToAdf @ 人', () => {
+  it('认识的 @全名 变成 mention 节点，不认识的保留文字', () => {
+    const doc = textToAdf('@Dora Lo thanks, cc @Prakhar Bahuguna and @Nobody', { 'Dora Lo': 'dora-1', 'Prakhar Bahuguna': 'p-1' });
+    const inline = doc.content?.[0]?.content ?? [];
+    const mentions = inline.filter((n) => n.type === 'mention');
+    assert.deepEqual(mentions.map((m) => m.attrs), [{ id: 'dora-1', text: '@Dora Lo' }, { id: 'p-1', text: '@Prakhar Bahuguna' }]);
+    assert.ok(inline.some((n) => n.type === 'text' && n.text?.includes('@Nobody')));
+    assert.ok(inline.some((n) => n.type === 'text' && n.text === ' thanks, cc '));
+  });
+
+  it('名字是另一个名字的前缀时取最长的', () => {
+    const doc = textToAdf('@Dora Lo Wang hi', { Dora: 'd1', 'Dora Lo Wang': 'd2' });
+    assert.equal(doc.content?.[0]?.content?.[0]?.attrs?.id, 'd2');
+  });
+});
+
 describe('textToAdf 粗体和代码', () => {
   it('单独一行的 **标题** 变成小标题，行内 **粗体** 和 `代码` 带格式', () => {
     const doc = textToAdf('**Root Cause**\nStage 4 has no `promotion_id`, which is **expected**.');

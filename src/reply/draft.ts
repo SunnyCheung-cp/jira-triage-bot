@@ -66,6 +66,7 @@ export function formatReply(kind: ReplyKind, f: ReplyFields): string {
 /** 没有 skill 文件时的内置规则（和 career/.claude/skills/jira-reply/SKILL.md 保持一致） */
 const FALLBACK_RULES = `- First person ("I", "I think"), as a teammate replying. Never "we recommend" or report-style language.
 - Refer to people by the name they use in Jira ("As Dora mentioned"), never by role ("the PM", "QA team").
+- Start with "@<full Jira display name>" of the person you're answering (e.g. "@Dora Lo"); at most two @, never Sunny.
 - State the conclusion plainly. No hypothetical follow-ups unless someone on the ticket asked.
 - Short plain sentences. No file paths, code, function names or line numbers.
 - no_fix: 2-4 sentences, plus one short how-to-check line only when it helps QA.

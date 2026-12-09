@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { adfToText, textToAdf } from '../jira/adf.js';
+import { adfToText, textToAdf, type MentionMap } from '../jira/adf.js';
 import type { JiraClient } from '../jira/client.js';
 import type { ReplyDraftRecord, Store } from '../store.js';
 import { defaultReplyKind, type ReplyDrafter, type ReplyKind } from './draft.js';
@@ -75,6 +75,21 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
         .map((c) => ({ author: c.author?.displayName ?? '?', text: adfToText(c.body) }));
     } catch {
       return [];
+    }
+  };
+  /** 发送时把 `@显示名` 变成真正的 @：任务的报告人、经办人和评论过的人（不含你自己） */
+  const peopleOf = async (key: string): Promise<MentionMap> => {
+    if (!opts.jira) return {};
+    try {
+      const f = (await opts.jira.getIssue(key)).fields;
+      const me = store.get().myAccountId;
+      const people: MentionMap = {};
+      for (const u of [f.reporter, f.assignee, f.creator, ...(f.comment?.comments ?? []).map((c) => c.author)]) {
+        if (u?.accountId && u.displayName && u.accountId !== me) people[u.displayName] = u.accountId;
+      }
+      return people;
+    } catch {
+      return {};
     }
   };
   /** 正在发评论的任务，防止同时点两次发出两条 */
@@ -159,7 +174,7 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
       sending.add(key);
       let id: string;
       try {
-        ({ id } = await opts.jira.addComment(key, textToAdf(d.text)));
+        ({ id } = await opts.jira.addComment(key, textToAdf(d.text, await peopleOf(key))));
       } finally {
         sending.delete(key);
       }
@@ -206,7 +221,7 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
       sending.add(key);
       let id: string;
       try {
-        ({ id } = await opts.jira.addComment(key, textToAdf(text)));
+        ({ id } = await opts.jira.addComment(key, textToAdf(text, await peopleOf(key))));
       } finally {
         sending.delete(key);
       }
