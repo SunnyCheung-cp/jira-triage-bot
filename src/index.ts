@@ -323,7 +323,7 @@ function askOptions(plan: JudgePlan, wanted: JudgePlan['kind']): JudgeOption[] {
 async function askOwner(e: IssueChangedEvent, plan: JudgePlan, why?: string, wanted: JudgePlan['kind'] = plan.kind): Promise<void> {
   const card = { ...plan, options: askOptions(plan, wanted) };
   const old = store.get().issues[e.issue.key]?.pendingDecision;
-  if (old && !old.doneAt) await updateText(old, `❓ ${e.issue.key}：这张卡已被新的卡片替换`).catch(() => undefined);
+  if (old && !old.doneAt) await updateText({ channel: old.channel, ts: old.ts }, `❓ ${e.issue.key}：这张卡已被新的卡片替换`).catch(() => undefined);
   const ref = await postDecision({ issueKey: e.issue.key, title: e.issue.fields.summary, url: e.url, plan: card, ...(why ? { why } : {}) });
   patchIssue(store, e.issue, { pendingDecision: { plan: card, ...ref }, slack: ref, unread: true });
   log(e.issue.key, e.issue.fields.summary, 'ask', card.question ?? plan.summary);
@@ -357,7 +357,8 @@ async function autopilotFix(e: IssueChangedEvent, plan: JudgePlan): Promise<void
 async function autopilotHandle(e: IssueChangedEvent): Promise<void> {
   const key = e.issue.key;
   const title = e.issue.fields.summary;
-  if (store.get().autopilot?.realtime) await sendNotice(e, { buttons: true });
+  // 发提醒失败不能让这次轮询中断
+  if (store.get().autopilot?.realtime) await sendNotice(e, { buttons: true }).catch((err: unknown) => logger.warn({ err }, '实时提醒发送失败'));
   const overBudget = budget.blockedReason();
   if (overBudget) {
     log(key, title, 'fyi', `${overBudget}，这次变化没处理：${e.changes.map((c) => c.detail).join('；').slice(0, 200)}`);
@@ -370,13 +371,18 @@ async function autopilotHandle(e: IssueChangedEvent): Promise<void> {
     logger.error({ err, key }, '自动驾驶判断失败');
     log(key, title, 'failed', `判断失败：${String(err).slice(0, 150)}`);
     // 判断失败也不能把变化吞掉：发一条轻提醒
-    if (!store.get().autopilot?.realtime) await sendNotice(e, { buttons: true });
+    if (!store.get().autopilot?.realtime) await sendNotice(e, { buttons: true }).catch((err2: unknown) => logger.warn({ err: err2 }, '提醒发送失败'));
     return;
   }
   const activity = latestActivity(e.changes);
   if (activity) patchIssue(store, e.issue, { lastActivity: activity });
   const f = e.issue.fields;
-  const knownText = [f.summary, adfToText(f.description), ...(f.comment?.comments ?? []).map((c) => adfToText(c.body))].join('\n');
+  const newIds = new Set(e.changes.map((c) => c.commentId).filter(Boolean));
+  const knownText = [
+    f.summary,
+    adfToText(f.description),
+    ...(f.comment?.comments ?? []).filter((c) => !newIds.has(c.id)).map((c) => adfToText(c.body)),
+  ].join('\n');
   const decided = decideAction(plan, {
     enabled: autopilotOn(),
     repliesToday: repliesToday(store.get(), key, new Date()),

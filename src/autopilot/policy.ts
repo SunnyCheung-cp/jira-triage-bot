@@ -36,16 +36,42 @@ export interface DecideContext {
   mine: boolean;
   /** 这次的评论 @ 了你 */
   mentionedMe: boolean;
-  /** 任务标题、描述和评论的原文：回复里的链接必须在这里出现过 */
+  /** 任务标题、描述和这次之前就有的评论原文：回复里的链接必须在这里出现过 */
   knownText: string;
+  /** 这次新评论的原文（只用于说明；不算已知内容） */
+  newText?: string;
 }
 
 export const MAX_AUTO_REPLIES_PER_DAY = 2;
 export const MAX_AUTO_REPLY_LENGTH = 1200;
 
-/** 回复里出现这些字眼就是在表态，不管模型怎么标，都要先问你 */
-const COMMITMENT_RE =
-  /\b(by (mon|tues|wednes|thurs|fri|satur|sun)day|by (tomorrow|today|tonight|eod|end of)|will be (done|ready|fixed|deployed|released|live)|won'?t fix|close (this|it|the ticket)|closing (this|it|the ticket)|mark(ing)? (it |this )?as (done|duplicate)|duplicate of|assign(ed|ing)? (it |this )?to|deadline|eta\b|next (sprint|release|week)|this (sprint|week))/i;
+/**
+ * 回复里出现这些字眼就是在表态（时间承诺、关闭 / 不修、指派、接活），不管模型怎么标，都要先问你。
+ * 宁可多问：误判只会多一张决策卡，漏判会以你的名义许诺。
+ */
+const COMMITMENT_PATTERNS: RegExp[] = [
+  /\b(today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i,
+  /\b(eod|eow|eta|deadline|asap)\b/i,
+  /\bend of (the )?(day|week|month|sprint)\b/i,
+  /\b(next|this) (sprint|release|week|month)\b/i,
+  /\bin \d+ (hours?|days?|weeks?)\b/i,
+  /\bwill be (done|ready|fixed|deployed|released|live|out)\b/i,
+  /\b(will|should) (go out|be live|ship)\b/i,
+  /\b(deploy|deploying|ship|shipping|release|releasing) (it |this )?(today|tomorrow|now)\b/i,
+  /\b(won'?t|will not|not going to) (fix|do|change)\b/i,
+  /\bclos(e|ing|ed)\s+(the\s+|this\s+|it\b|out\b|(issue|ticket|bug)\b)/i,
+  /\b(mov(e|ing)|transition(ing)?) (it |this )?to (done|closed|resolved|qa|stg|in progress)\b/i,
+  /\bresolv(e|ing)( it| this)?\b/i,
+  /\b(mark(ing)?|set(ting)?) (it |this )?as (done|duplicate|resolved|won'?t fix)\b/i,
+  /\bduplicate of\b/i,
+  /\b(re-?)?assign(ed|ing)? (it |this )?to\b/i,
+  /\bre-?assign/i,
+  /\b\w+ will (take|own|pick up|handle)\b/i,
+  /\bi('ll| will) (fix|handle|take|do|have|look into|follow up|update|get)\b/i,
+  /\bwe('ll| will) (fix|handle|take|do|ship|release|deploy|update)\b/i,
+  /\bpromise\b/i,
+];
+const isCommitment = (text: string) => COMMITMENT_PATTERNS.some((re) => re.test(text));
 const URL_RE = /https?:\/\/[^\s)>\]|]+/gi;
 const AUTO_REPLY_PROJECTS = new Set(['B2C']);
 
@@ -63,9 +89,11 @@ export function decideAction(plan: JudgePlan, c: DecideContext): { action: Judge
     if (c.repliesToday >= MAX_AUTO_REPLIES_PER_DAY) return { action: 'ask', why: `今天已经自动回复 ${c.repliesToday} 次` };
     if (!AUTO_REPLY_PROJECTS.has(c.project)) return { action: 'ask', why: `${c.project} 项目不自动回复` };
     if (reply.length > MAX_AUTO_REPLY_LENGTH) return { action: 'ask', why: '回复太长，先给你看' };
-    const unknown = (reply.match(URL_RE) ?? []).filter((u) => !c.knownText.includes(u));
+    // 链接必须在任务原有内容里出现过（不含这次新评论：新评论里的链接可能是诱导回复的）；忽略大小写和结尾标点
+    const known = c.knownText.toLowerCase();
+    const unknown = (reply.match(URL_RE) ?? []).map((u) => u.replace(/[.,;:!?'"]+$/, '')).filter((u) => !known.includes(u.toLowerCase()));
     if (unknown.length) return { action: 'ask', why: `回复里有任务里没出现过的链接：${unknown[0]}` };
-    if (COMMITMENT_RE.test(reply)) return { action: 'ask', why: '回复里有表态的字眼（时间 / 关闭 / 指派等）' };
+    if (isCommitment(reply)) return { action: 'ask', why: '回复里有表态的字眼（时间 / 关闭 / 指派 / 接活等）' };
   }
   return { action: plan.kind };
 }
