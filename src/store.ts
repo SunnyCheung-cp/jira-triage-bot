@@ -47,6 +47,8 @@ export interface IssueRecord {
   triage?: TriageSummary & { reportFile?: string };
   replyDraft?: ReplyDraftRecord;
   fix?: FixRecord;
+  /** 以前的修复（QA 打回后归档），重修时分支名据此加后缀 */
+  fixHistory?: FixRecord[];
 }
 
 export interface SlackDraft {

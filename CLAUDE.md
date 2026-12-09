@@ -103,6 +103,8 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - The chat assistant (`assistant/*`) only gets read-only tools. Its proposed comments become reply drafts
   (`createDraft`, kind `custom`), proposed transitions and fixes become confirm buttons (fix → `queueManualFix`, same path as a decision-card fix); nothing writes Jira until
   the owner clicks. Changes default to light notices (`notify/notice.ts`); only `routeChange` → analyze runs the model.
+- QA bounce (`isBounce`: status moves from In STG or later back to an earlier status) always notifies at once, archives the
+  old fix into `fixHistory` (`archiveFix`) so the issue can be fixed again on a `fix/<KEY>-r<N>-*` branch, and tells the judge to prioritise it.
 - Jira writes: (1) the owner clicks 「发送到 Jira」 on a reply draft — one comment, plus a move to
   `In Progress` for fix-type replies; (2) a fix that opened a PR — one comment with the PR links, and a
   move to `In Progress` only when the status category is `new`. Nothing else writes to Jira.

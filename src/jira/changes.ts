@@ -29,8 +29,10 @@ export type ChangeKind = 'new_to_me' | 'comment' | 'field' | 'manual' | 'sweep';
 
 export interface IssueChange {
   kind: ChangeKind;
-  /** kind=field 时的字段名（小写） */
+  /** kind=field 时的字段名（小写）和原值 / 新值 */
   field?: string;
+  from?: string;
+  to?: string;
   by?: string;
   at: string;
   /** 给人看的中文描述 */
@@ -138,6 +140,8 @@ export function detectChanges(input: DetectInput): DetectResult {
         by: entry.author?.displayName,
         at: entry.created,
         detail: describeItem(field, item.fromString, item.toString),
+        ...(item.fromString ? { from: item.fromString } : {}),
+        ...(item.toString ? { to: item.toString } : {}),
       });
     }
   }

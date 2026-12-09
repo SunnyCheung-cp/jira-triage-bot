@@ -571,3 +571,27 @@ describe('evaluateAutoFix 经办人', () => {
     assert.equal(gitCalls, 0);
   });
 });
+
+describe('重修的分支名', () => {
+  it('没修过用原来的名字；打回后重修加 -r2、-r3', async () => {
+    const { fixBranchName, blockingBranches } = await import('../src/fix/pipeline.js');
+    assert.equal(fixBranchName('B2C-1', 'Pay X', []), 'fix/B2C-1-pay-x');
+    assert.equal(fixBranchName('B2C-1', 'Pay X', [{ branch: 'fix/B2C-1-pay-x' }]), 'fix/B2C-1-r2-pay-x');
+    assert.equal(fixBranchName('B2C-1', 'Pay X', [{ branch: 'a' }, { branch: 'b' }]), 'fix/B2C-1-r3-pay-x');
+    assert.deepEqual(blockingBranches(['fix/B2C-1-pay-x', 'fix/B2C-1-other'], [{ branch: 'fix/B2C-1-pay-x' }]), ['fix/B2C-1-other']);
+  });
+});
+
+describe('archiveFix', () => {
+  it('打回后旧修复归档，可以重修；修复中的不动', async () => {
+    const { archiveFix } = await import('../src/fix/pipeline.js');
+    const done = { status: 'pr_opened' as const, repos: ['pathfinder-web'], branch: 'fix/B2C-1-x', prUrls: ['p'], at: 'a' };
+    const r = archiveFix({ updated: 'u', summary: 's', fix: done, sweptUpdated: 'u' });
+    assert.equal(r.fix, undefined);
+    assert.equal(r.sweptUpdated, undefined);
+    assert.deepEqual(r.fixHistory, [done]);
+    const running = { updated: 'u', summary: 's', fix: { ...done, status: 'running' as const } };
+    assert.deepEqual(archiveFix(running), running);
+    assert.deepEqual(archiveFix({ updated: 'u', summary: 's' }), { updated: 'u', summary: 's' });
+  });
+});

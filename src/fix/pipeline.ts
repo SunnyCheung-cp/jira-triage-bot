@@ -7,7 +7,7 @@ import { fixTools } from '../agent/writeTools.js';
 import type { LlmClient, Usage } from '../llm/types.js';
 import { logger } from '../logger.js';
 import type { ReplyFlow, ReplyUi } from '../reply/flow.js';
-import type { FixRecord, Store } from '../store.js';
+import type { FixRecord, IssueRecord, Store } from '../store.js';
 import { compareChecks, runLint, runTypecheck, type TypecheckBaseline } from './checks.js';
 import { realExec, type Exec } from './exec.js';
 import {
@@ -63,6 +63,24 @@ interface CheckRun {
 
 const GH_TIMEOUT_MS = 120_000;
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** 打回后重修：分支名加 -r2、-r3…，不和已经合并的旧分支撞名 */
+export function fixBranchName(key: string, title: string, history: { branch?: string }[]): string {
+  return history.length ? `fix/${key}-r${history.length + 1}-${slugify(title)}` : `fix/${key}-${slugify(title)}`;
+}
+
+/** 远端已有的 fix 分支里，除去以前修复（已归档）用过的，剩下的才挡住这次修复 */
+export function blockingBranches(existing: string[], history: { branch?: string }[]): string[] {
+  const old = new Set(history.map((h) => h.branch).filter(Boolean));
+  return existing.filter((b) => !old.has(b));
+}
+
+/** QA 打回：上一次修复归档（保留在 fixHistory），这样可以重修；正在修的不动 */
+export function archiveFix(rec: IssueRecord): IssueRecord {
+  if (!rec.fix || rec.fix.status === 'running') return rec;
+  const { fix, sweptUpdated: _swept, ...rest } = rec;
+  return { ...rest, fixHistory: [...(rec.fixHistory ?? []), fix] };
+}
 
 export const INTERRUPTED_ERROR = '进程重启，上次修复中断';
 
@@ -150,7 +168,8 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi)
 
     const root = join(o.worktreesDir, key);
     const wt = (repo: string) => join(root, repo);
-    const branch = `fix/${key}-${slugify(triage.title)}`;
+    const history = rec.fixHistory ?? [];
+    const branch = fixBranchName(key, triage.title, history);
     const base: Record<string, string> = {};
     const baseline: Record<string, TypecheckBaseline> = {};
     const done: string[] = [];
@@ -198,7 +217,7 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi)
       step = '准备';
       for (const repo of repos) {
         await fetchOrigin(exec, repoDir(repo));
-        const existing = await remoteFixBranches(exec, repoDir(repo), key);
+        const existing = blockingBranches(await remoteFixBranches(exec, repoDir(repo), key), history);
         if (existing.length) throw new Error(`远端已有分支 ${existing.join('、')}（${repo}）`);
         base[repo] = o.bases[repo] ?? (await defaultBranch(exec, repoDir(repo)));
       }

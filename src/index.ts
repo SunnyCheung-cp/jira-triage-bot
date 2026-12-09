@@ -11,7 +11,7 @@ import { installCrashHandlers } from './crash.js';
 import { createDigest } from './digest/digest.js';
 import { realExec } from './fix/exec.js';
 import { evaluateAutoFix, planAfterAnalysis } from './fix/gate.js';
-import { createFixer, resetInterruptedFixes } from './fix/pipeline.js';
+import { archiveFix, createFixer, resetInterruptedFixes } from './fix/pipeline.js';
 import { JiraClient } from './jira/client.js';
 import type { IssueChangedEvent } from './jira/watcher.js';
 import { JiraWatcher } from './jira/watcher.js';
@@ -20,7 +20,7 @@ import { ISSUE_KEY_RE, startWebhookServer } from './jira/webhook.js';
 import { BedrockClient } from './llm/bedrock.js';
 import { logger } from './logger.js';
 import { createReplyDrafter } from './reply/draft.js';
-import { latestActivity, noticeLines, planNotice, routeChange, threadBackfill } from './notify/notice.js';
+import { isBounce, latestActivity, noticeLines, planNotice, routeChange, threadBackfill } from './notify/notice.js';
 import { createReplyFlow, type ReplyUi } from './reply/flow.js';
 import type { NoticeView } from './slack/blocks.js';
 import { buildBoard, isFixedStage } from './release/board.js';
@@ -446,11 +446,23 @@ async function autopilotFix(e: IssueChangedEvent, plan: JudgePlan): Promise<void
   else log(e.issue.key, e.issue.fields.summary, 'failed', `修复没完成：${fix?.error ?? '见卡片线程'}`);
 }
 
+/** QA 打回：旧修复归档（可以重修），并且不等总结、马上提醒你 */
+async function onBounce(e: IssueChangedEvent, notify: boolean): Promise<void> {
+  if (!isBounce(e.changes)) return;
+  store.update((s) => {
+    const rec = s.issues[e.issue.key];
+    if (rec) s.issues[e.issue.key] = archiveFix(rec);
+  });
+  if (notify) await sendNotice(e, { buttons: true }).catch((err: unknown) => logger.warn({ err }, '打回提醒发送失败'));
+}
+
 async function autopilotHandle(e: IssueChangedEvent): Promise<void> {
   const key = e.issue.key;
   const title = e.issue.fields.summary;
+  const realtime = !!store.get().autopilot?.realtime;
   // 发提醒失败不能让这次轮询中断
-  if (store.get().autopilot?.realtime) await sendNotice(e, { buttons: true }).catch((err: unknown) => logger.warn({ err }, '实时提醒发送失败'));
+  if (realtime) await sendNotice(e, { buttons: true }).catch((err: unknown) => logger.warn({ err }, '实时提醒发送失败'));
+  await onBounce(e, !realtime);
   // 已经到 STG（或之后）= 修好了：只是状态 / 字段变化就记一笔，不调模型、不问你；有人评论（比如 QA 说还有问题）照常判断
   const stage = e.issue.fields.status?.name ?? '';
   if (isFixedStage(stage) && !e.changes.some((c) => c.kind === 'comment')) {
@@ -560,6 +572,7 @@ function queueSweep(why: string): string {
 /** 有效变化：自动驾驶开着就交给它；否则新分配给你的 / 手动要求的跑 AI 分析，其余只发轻提醒 */
 async function handleChange(e: IssueChangedEvent): Promise<void> {
   if (judge && e.source !== 'manual') return autopilotHandle(e);
+  await onBounce(e, false);
   const myAccountId = store.get().myAccountId ?? '';
   if (routeChange(e, myAccountId) === 'notice') {
     await sendNotice(e, { buttons: true });

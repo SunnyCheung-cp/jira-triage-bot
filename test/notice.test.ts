@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { IssueChange } from '../src/jira/changes.js';
 import type { IssueChangedEvent } from '../src/jira/watcher.js';
-import { latestActivity, noticeLines, planNotice, routeChange, threadBackfill } from '../src/notify/notice.js';
+import { isBounce, latestActivity, noticeLines, planNotice, routeChange, threadBackfill } from '../src/notify/notice.js';
 import { NOTICE_ANALYZE_ACTION, noticeBlocks } from '../src/slack/blocks.js';
 
 const ME = { accountId: 'me-1', displayName: 'Sunny' };
@@ -93,5 +93,29 @@ describe('threadBackfill', () => {
     assert.deepEqual(threadBackfill({ updated: 'x', summary: 's', notice }), ['💬 Alice：第一条']);
     assert.equal(threadBackfill({ updated: 'x', summary: 's', notice: { ...notice, count: 2 } }), undefined);
     assert.equal(threadBackfill({ updated: 'x', summary: 's' }), undefined);
+  });
+});
+
+describe('isBounce（QA 打回）', () => {
+  const st = (from: string, to: string) => c({ kind: 'field', field: 'status', from, to, detail: `状态：${from} → ${to}` });
+  it('从 In STG 或之后退回之前的状态才算', () => {
+    assert.equal(isBounce([st('In STG', 'In Progress')]), true);
+    assert.equal(isBounce([st('QA PASSED', 'Backlog')]), true);
+    assert.equal(isBounce([st('in stg', 'IN DEV')]), true, '不区分大小写');
+    assert.equal(isBounce([st('In Progress', 'In STG')]), false, '往前走不算');
+    assert.equal(isBounce([st('In STG', 'QA PASSED')]), false);
+    assert.equal(isBounce([st('Backlog', 'In Progress')]), false);
+    assert.equal(isBounce([c({ kind: 'field', field: 'priority', from: 'In STG', to: 'Backlog' })]), false, '只看状态');
+    assert.equal(isBounce([c({})]), false);
+  });
+
+  it('打回的任务不管是谁的都自动分析', () => {
+    assert.equal(routeChange(ev([st('In STG', 'In Progress')], ME), 'me-1'), 'analyze');
+    assert.equal(routeChange(ev([st('In STG', 'In Progress')], ALICE), 'me-1'), 'notice', '别人的任务被打回只提醒');
+  });
+
+  it('提醒里打回单独标出来', () => {
+    const [line] = noticeLines([{ ...st('In STG', 'In Progress'), by: 'Dora' }], { issueUrl: 'u', mine: true });
+    assert.match(line!, /^🔁 QA 打回 · Dora：状态：In STG → In Progress$/);
   });
 });

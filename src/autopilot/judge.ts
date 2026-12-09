@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isBounce } from '../notify/notice.js';
 import { runAgent } from '../agent/loop.js';
 import { readOnlyTools, Workspace } from '../agent/tools.js';
 import { assistantTools } from '../assistant/tools.js';
@@ -66,6 +67,7 @@ const SYSTEM = `你是 Sunny（前端工程师）的 Jira 自动驾驶助手。S
 - fyi：不需要做任何事（FYI、和 Sunny 无关、只是状态流转）。
 - confidence：只有事实都查实、你很确定时才写"高"。commitment 如实填写。
 - 任务已经在 In STG / QA PASSED / IN PROD：说明已经修好上了测试环境。除非评论里有人明确说还有问题，否则选 fyi，不要 ask。
+- 变化里有「🔁 QA 打回」（状态从 In STG 或之后退回）：上次的修复没过 QA，优先处理。读 QA 的评论找出还差什么；能修就选 fix，看不出问题在哪就 ask 并在问题里写明 QA 说了什么。
 - 不要编造；查不到就选 ask 或 fyi。`;
 
 const skillBody = (raw: string) => raw.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
@@ -88,7 +90,7 @@ export function createJudge(o: JudgeOptions): (e: IssueChangedEvent) => Promise<
     const system = skill ? `${SYSTEM}\n\n## 回复规范（jira-reply）\n${skillBody(skill)}` : SYSTEM;
     const f = e.issue.fields;
     const changes = e.changes
-      .map((c) => `- ${c.by ?? '有人'}：${c.kind === 'comment' ? `评论「${(c.text ?? c.detail).slice(0, 2000)}」${c.mentionsMe ? '（@ 了 Sunny）' : ''}` : c.detail}`)
+      .map((c) => `- ${isBounce([c]) ? '🔁 QA 打回 · ' : ''}${c.by ?? '有人'}：${c.kind === 'comment' ? `评论「${(c.text ?? c.detail).slice(0, 2000)}」${c.mentionsMe ? '（@ 了 Sunny）' : ''}` : c.detail}`)
       .join('\n');
     const prompt = `## ${e.issue.key} ${f.summary}
 - 链接：${e.url}
