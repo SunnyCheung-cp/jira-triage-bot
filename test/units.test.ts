@@ -34,6 +34,18 @@ describe('adfToText', () => {
   });
 });
 
+describe('textToAdf 粗体和代码', () => {
+  it('单独一行的 **标题** 变成小标题，行内 **粗体** 和 `代码` 带格式', () => {
+    const doc = textToAdf('**Root Cause**\nStage 4 has no `promotion_id`, which is **expected**.');
+    assert.equal(doc.content?.[0]?.type, 'heading');
+    assert.equal(adfToText(doc.content?.[0]), 'Root Cause');
+    const inline = doc.content?.[1]?.content ?? [];
+    assert.ok(inline.some((n) => n.text === 'promotion_id' && JSON.stringify(n).includes('"code"')));
+    assert.ok(inline.some((n) => n.text === 'expected' && JSON.stringify(n).includes('"strong"')));
+    assert.ok(!JSON.stringify(doc).includes('**'));
+  });
+});
+
 describe('textToAdf', () => {
   it('标题、段落、列表', () => {
     const doc = textToAdf('## Root cause\nThe date string\nis invalid.\n\n## QA suggestions\n- iOS Safari\n- Chrome');
@@ -67,6 +79,20 @@ describe('评论里的 @ 和原文', () => {
         })),
       },
     },
+  });
+
+  it('已跟踪的任务被别人改派给我：算新分配给我', () => {
+    const r = detectChanges({
+      issue: issue([]),
+      changelog: [
+        { id: '1', author: { accountId: 'alice', displayName: 'Alice' }, created: '2026-12-09T10:00:00.000+0800', items: [{ field: 'assignee', fromString: 'Alice', toString: 'Sunny', to: 'me-1' }] },
+      ],
+      lastSeenUpdated: '2026-12-08T10:00:00.000+0800',
+      fallbackSince: '2026-12-08T10:00:00.000+0800',
+      myAccountId: 'me-1',
+    });
+    assert.equal(r.meaningful[0]?.kind, 'new_to_me');
+    assert.equal(r.meaningful[0]?.by, 'Alice');
   });
 
   it('adfMentions 取出被 @ 的账号', () => {

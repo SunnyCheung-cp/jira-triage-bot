@@ -52,3 +52,10 @@ export function latestActivity(changes: IssueChange[]): NonNullable<IssueRecord[
         : last.detail;
   return { by: last.by ?? '有人', action, at: last.at };
 }
+
+/** 第二条提醒发到线程之前，先把第一条（只在根消息里）补进线程，免得根消息被换掉后看不到它 */
+export function threadBackfill(rec: IssueRecord | undefined): string[] | undefined {
+  const n = rec?.notice;
+  if (!n || n.count !== 1 || rec?.statusCategory === 'done' || !n.lines?.length) return undefined;
+  return n.lines;
+}

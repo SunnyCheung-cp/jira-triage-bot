@@ -69,7 +69,12 @@ export class JiraWatcher {
     const candidates = await jira.search(`(${mentionJql}) AND updated >= -${minutes}m ORDER BY updated ASC`, 200);
     for (const c of candidates) {
       if (handled.has(c.key)) continue;
-      const issue = await jira.getIssue(c.key);
+      // 某个任务取不到详情只跳过它，不能让整次轮询失败（游标停住会一直重试）
+      const issue = await jira.getIssue(c.key).catch((err: unknown) => {
+        logger.warn({ err, key: c.key }, '扫 @ 时取任务详情失败，跳过');
+        return undefined;
+      });
+      if (!issue) continue;
       const seen = new Set(store.get().mentionsSeen ?? []);
       const fresh = detectChanges({
         issue,
@@ -257,7 +262,8 @@ export class JiraWatcher {
     const result = detectChanges({
       issue,
       changelog,
-      lastSeenUpdated: record?.updated,
+      // 只有草稿、没被轮询过的记录 updated 为空：当作第一次见到
+      lastSeenUpdated: record?.updated || undefined,
       fallbackSince,
       myAccountId: store.get().myAccountId ?? '',
       ignoreOwn: this.opts.ignoreOwn,

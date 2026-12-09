@@ -48,8 +48,22 @@ export function preview(text: string, max = 120): string {
   return oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine;
 }
 
+/** 行内 **粗体** 和 `代码` 转成 ADF 的 strong / code 标记 */
+function marks(line: string): AdfNode[] {
+  return line
+    .split(/(\*\*[^*]+\*\*|`[^`]+`)/)
+    .filter(Boolean)
+    .map((part) => {
+      const bold = /^\*\*([^*]+)\*\*$/.exec(part);
+      if (bold) return { type: 'text', text: bold[1]!, marks: [{ type: 'strong' }] } as AdfNode;
+      const code = /^`([^`]+)`$/.exec(part);
+      if (code) return { type: 'text', text: code[1]!, marks: [{ type: 'code' }] } as AdfNode;
+      return { type: 'text', text: part };
+    });
+}
+
 const inline = (lines: string[]): AdfNode[] =>
-  lines.flatMap((l, i) => [...(i > 0 ? [{ type: 'hardBreak' }] : []), ...(l ? [{ type: 'text', text: l }] : [])]);
+  lines.flatMap((l, i) => [...(i > 0 ? [{ type: 'hardBreak' }] : []), ...(l ? marks(l) : [])]);
 
 /** 轻量 Markdown → ADF：`## 标题`、`- ` 列表、空行分段，够发 Jira 评论用 */
 export function textToAdf(text: string): AdfNode {
@@ -70,7 +84,8 @@ export function textToAdf(text: string): AdfNode {
 
   for (const raw of text.split('\n')) {
     const line = raw.trimEnd();
-    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    // `## 标题` 或单独一行的 `**标题**`（jira-reply skill 用的写法）
+    const heading = /^#{1,6}\s+(.*)$/.exec(line) ?? /^\*\*([^*]+)\*\*$/.exec(line.trim());
     const bullet = /^\s*[-•*]\s+(.*)$/.exec(line);
     if (!line.trim()) {
       flush();

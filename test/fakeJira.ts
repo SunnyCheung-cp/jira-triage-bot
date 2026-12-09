@@ -24,6 +24,8 @@ export class FakeJira {
   transitions: { id: string; to: { name: string } }[] = [{ id: '21', to: { name: 'In Progress' } }];
   /** 设置后所有写请求都返回这个状态码 */
   failWrites?: number;
+  /** 设置后读这个任务的详情返回 500 */
+  failIssue?: string;
   /** 设置后搜索接口返回这个状态码 */
   failSearch?: number;
   /** 像 Jira Cloud 一样：JQL 里出现不存在的 key 时返回 400 */
@@ -182,6 +184,7 @@ export class FakeJira {
     }
 
     const issueMatch = /^\/rest\/api\/3\/issue\/([^/]+)$/.exec(url.pathname);
+    if (issueMatch && this.failIssue === decodeURIComponent(issueMatch[1]!)) return json({ errorMessages: ['boom'] }, 500);
     if (issueMatch) {
       const f = this.issues.get(decodeURIComponent(issueMatch[1]!));
       if (!f) return json({ errorMessages: ['not found'] }, 404);

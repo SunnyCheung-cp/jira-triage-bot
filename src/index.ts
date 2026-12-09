@@ -18,7 +18,7 @@ import { ISSUE_KEY_RE, startWebhookServer } from './jira/webhook.js';
 import { BedrockClient } from './llm/bedrock.js';
 import { logger } from './logger.js';
 import { createReplyDrafter } from './reply/draft.js';
-import { latestActivity, noticeLines, planNotice, routeChange } from './notify/notice.js';
+import { latestActivity, noticeLines, planNotice, routeChange, threadBackfill } from './notify/notice.js';
 import { createReplyFlow, type ReplyUi } from './reply/flow.js';
 import type { NoticeView } from './slack/blocks.js';
 import { buildBoard } from './release/board.js';
@@ -247,25 +247,38 @@ function noticeView(e: IssueChangedEvent, footer?: string): NoticeView {
  * 返回这个任务提醒线程的根消息。
  */
 async function sendNotice(e: IssueChangedEvent, opts: { buttons: boolean; extra?: string }): Promise<MessageRef> {
-  const plan = planNotice(store.get().issues[e.issue.key]);
+  const rec = store.get().issues[e.issue.key];
+  const plan = planNotice(rec);
   const view = noticeView(e, plan.count > 1 ? `线程里共 ${plan.count} 条更新` : undefined);
   if (opts.extra) view.lines.push(opts.extra);
   let root: MessageRef;
+  let count: number = plan.count;
   if (plan.mode === 'thread') {
+    // 先换根消息：根消息被删了就重新开一条，线程消息总是发在活着的根下面
     root = plan.root;
-    await postNotice(noticeView(e), { buttons: false, thread: root });
-    if (opts.extra) await replyInThread(root, opts.extra);
-    await updateNotice(root, view, { buttons: opts.buttons }).catch(async (err: unknown) => {
-      // 根消息被删了：重新开一条
+    try {
+      await updateNotice(root, view, { buttons: opts.buttons });
+    } catch (err) {
       logger.warn({ err, key: e.issue.key }, '更新提醒根消息失败，重新发一条');
       root = await postNotice({ ...view, footer: undefined }, { buttons: opts.buttons });
-    });
+      count = 1;
+    }
+    if (count > 1) {
+      try {
+        // 第二条提醒时把第一条补进线程，否则根消息被换掉后就看不到它了
+        const first = threadBackfill(rec);
+        if (first) await postNotice({ ...view, lines: first, footer: undefined }, { buttons: false, thread: root });
+        await postNotice({ ...noticeView(e), lines: view.lines }, { buttons: false, thread: root });
+      } catch (err) {
+        logger.warn({ err, key: e.issue.key }, '提醒发到线程失败（根消息已更新）');
+      }
+    }
   } else {
     root = await postNotice(view, { buttons: opts.buttons });
   }
   const activity = latestActivity(e.changes);
   patchIssue(store, e.issue, {
-    notice: { ...root, count: plan.mode === 'thread' && root.ts === plan.root.ts ? plan.count : 1 },
+    notice: { ...root, count, lines: view.lines },
     unread: true,
     ...(activity ? { lastActivity: activity } : {}),
   });
@@ -311,9 +324,15 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
     // 这次分析本身可能刚好把预算用完：那就不显示"正在修复"，保留按钮
     const plan = planAfterAnalysis(gate, budget.blockedReason());
     await sendTriage(summary, ref, plan.card);
+    const activity = latestActivity(e.changes);
+    const rec = store.get().issues[e.issue.key];
     patchIssue(store, e.issue, {
       triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) },
       slack: threadRoot,
+      // 你自己点的分析不算"新动静"
+      ...(e.source !== 'manual' ? { unread: true, ...(activity ? { lastActivity: activity } : {}) } : {}),
+      // 自动分析出的卡片也当作这个任务的提醒线程，之后的变化续在这里
+      ...(!thread && !rec?.notice ? { notice: { ...threadRoot, count: 1, lines: [`🧠 ${summary.symptom.slice(0, 200)}`] } } : {}),
     });
     // handleChange 本身就在 watcher 的串行队列里，直接 await 即可
     if (plan.autoFix && fixer) await autoFix(e.issue.key);
@@ -321,7 +340,11 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
     logger.error({ err, key: e.issue.key }, 'AI 分析失败');
     await updateNotice(ref, noticeView(e), { buttons: !thread });
     await replyInThread(threadRoot, `❌ AI 分析失败：${String(err).slice(0, 500)}\n可以再点「🧠 分析」或私信 \`分析 ${e.issue.key}\` 重试。`);
-    patchIssue(store, e.issue, { slack: threadRoot });
+    patchIssue(store, e.issue, {
+      slack: threadRoot,
+      unread: true,
+      ...(!thread ? { notice: { ...threadRoot, count: 1, lines: noticeView(e).lines } } : {}),
+    });
   }
 }
 
@@ -419,10 +442,22 @@ if (assistant) {
       return;
     }
     const placeholder = await postInThread(thread, '🤔 想一下…');
-    const { answer, actions } = await assistant.ask({ question: text, history, issueKeys });
+    let result: Awaited<ReturnType<typeof assistant.ask>>;
+    try {
+      result = await assistant.ask({ question: text, history, issueKeys });
+    } catch (err) {
+      await updateText(placeholder, `❌ 助手出错：${String(err).slice(0, 500)}`);
+      return;
+    }
+    const { answer, actions } = result;
     await updateText(placeholder, answer);
     const ui = replyUiAt(channel, threadTs);
     for (const a of actions) {
+      // 模型编的任务号不要进记录
+      if (!ISSUE_KEY_RE.test(a.issueKey.toUpperCase())) {
+        await replyInThread(thread, `⚠️ 忽略了一个任务号不对的操作：${a.issueKey}`);
+        continue;
+      }
       if (a.type === 'comment') await replyFlow.createDraft(a.issueKey.toUpperCase(), a.text, ui);
       else await postBlocksInThread(thread, `把 ${a.issueKey} 改成 ${a.status}？`, transitionConfirmBlocks(a.issueKey.toUpperCase(), a.status));
     }

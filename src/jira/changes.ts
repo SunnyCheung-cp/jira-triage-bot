@@ -126,6 +126,11 @@ export function detectChanges(input: DetectInput): DetectResult {
         result.ignoredOwn++;
         continue;
       }
+      // 已经跟踪的任务被别人改派给我（例如监控的 release 子任务）：和新分配给我一样对待
+      if (field === 'assignee' && item.to === myAccountId) {
+        result.meaningful.push({ kind: 'new_to_me', by: entry.author?.displayName, at: entry.created, detail: '任务分配给了你' });
+        continue;
+      }
       result.meaningful.push({
         kind: 'field',
         field,

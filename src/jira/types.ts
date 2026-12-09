@@ -11,6 +11,8 @@ export interface AdfNode {
   text?: string;
   content?: AdfNode[];
   attrs?: Record<string, unknown>;
+  /** 文本标记：strong / code 等 */
+  marks?: { type: string }[];
 }
 
 export interface JiraComment {
@@ -47,6 +49,8 @@ export interface JiraChangelogItem {
   fieldId?: string;
   fromString?: string | null;
   toString?: string | null;
+  /** 经办人等用户字段：目标账号 id */
+  to?: string | null;
 }
 
 export interface JiraChangelogEntry {

@@ -144,6 +144,35 @@ describe('JiraWatcher', () => {
     assert.ok(polled[0]!.includes('B2C-1'), '自己的改动也算');
   });
 
+  it('只有草稿、没跟踪过的记录（updated 为空）当作第一次见到，不回放整段历史', async () => {
+    await watcher.pollOnce();
+    store.update((s) => {
+      s.issues['B2C-1'] = { updated: '', summary: 'B2C-1', replyDraft: { kind: 'custom', text: 'x', channel: 'D', ts: '1' } };
+    });
+    fake.advance(5);
+    fake.comment('B2C-1', ALICE, '新评论');
+    await watcher.pollOnce();
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.changes[0]!.kind, 'new_to_me');
+    assert.ok(store.get().issues['B2C-1']?.replyDraft, '草稿保留');
+  });
+
+  it('扫 @ 时某个任务取不到详情，不影响这次轮询', async () => {
+    await watcher.pollOnce();
+    fake.addIssue('B2C-80', { assignee: ALICE });
+    fake.advance(5);
+    fake.comment('B2C-80', ALICE, ' hi', ME);
+    fake.failIssue = 'B2C-80';
+    const r = await watcher.pollOnce();
+    assert.equal(r.mode, 'incremental');
+    assert.equal(mentions.length, 0);
+    const lastPoll = store.get().lastPollAt;
+    fake.failIssue = undefined;
+    fake.advance(5);
+    await watcher.pollOnce();
+    assert.notEqual(store.get().lastPollAt, lastPoll);
+  });
+
   it('别人的新评论会提醒；再轮询一次不重复提醒', async () => {
     await watcher.pollOnce();
     fake.advance(5);

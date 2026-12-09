@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { IssueChange } from '../src/jira/changes.js';
 import type { IssueChangedEvent } from '../src/jira/watcher.js';
-import { latestActivity, noticeLines, planNotice, routeChange } from '../src/notify/notice.js';
+import { latestActivity, noticeLines, planNotice, routeChange, threadBackfill } from '../src/notify/notice.js';
 import { NOTICE_ANALYZE_ACTION, noticeBlocks } from '../src/slack/blocks.js';
 
 const ME = { accountId: 'me-1', displayName: 'Sunny' };
@@ -84,5 +84,14 @@ describe('planNotice / latestActivity', () => {
       ]),
       { by: 'Prakhar', action: `评论：${'一二三四五六七八九十'.repeat(4)}…`, at: '2026-12-09T10:00:00.000+0800' },
     );
+  });
+});
+
+describe('threadBackfill', () => {
+  it('第二条提醒前先把第一条补进线程，之后不再补', () => {
+    const notice = { channel: 'D', ts: '1.1', count: 1, lines: ['💬 Alice：第一条'] };
+    assert.deepEqual(threadBackfill({ updated: 'x', summary: 's', notice }), ['💬 Alice：第一条']);
+    assert.equal(threadBackfill({ updated: 'x', summary: 's', notice: { ...notice, count: 2 } }), undefined);
+    assert.equal(threadBackfill({ updated: 'x', summary: 's' }), undefined);
   });
 });
