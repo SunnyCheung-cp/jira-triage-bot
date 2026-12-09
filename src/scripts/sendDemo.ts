@@ -20,6 +20,8 @@ const demo: TriageSummary = {
   recommendationReason: '影响促销转化，改动小（S），风险低。',
   effort: 'S',
   risk: '低',
+  confidence: '中',
+  affectedRepos: ['pathfinder-web', 'career-takes-web'],
   openQuestions: ['倒计时结束后是隐藏还是显示"已结束"？'],
 };
 

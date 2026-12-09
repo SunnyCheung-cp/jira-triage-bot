@@ -1,7 +1,10 @@
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
-import { config, jiraEnabled, llmEnabled } from './config.js';
+import { config, fixBases, jiraEnabled, llmEnabled } from './config.js';
+import { realExec } from './fix/exec.js';
+import { evaluateAutoFix } from './fix/gate.js';
+import { createFixer, resetInterruptedFixes } from './fix/pipeline.js';
 import { JiraClient } from './jira/client.js';
 import type { IssueChangedEvent } from './jira/watcher.js';
 import { JiraWatcher } from './jira/watcher.js';
@@ -9,12 +12,13 @@ import { ISSUE_KEY_RE, startWebhookServer } from './jira/webhook.js';
 import { BedrockClient } from './llm/bedrock.js';
 import { logger } from './logger.js';
 import { createReplyDrafter } from './reply/draft.js';
-import { createReplyFlow } from './reply/flow.js';
+import { createReplyFlow, type ReplyUi } from './reply/flow.js';
 import {
   onCommand,
   onDecision,
   onReply,
   replyInThread,
+  replyUiAt,
   sendChangeNotice,
   sendText,
   sendTriage,
@@ -22,6 +26,7 @@ import {
   type MessageRef,
 } from './slack/app.js';
 import { patchIssue, Store } from './store.js';
+import type { Decision } from './types.js';
 import { createAnalyzer } from './triage/analyze.js';
 
 const dataDir = resolve(config.DATA_DIR);
@@ -62,6 +67,42 @@ const analyze = llm
     })
   : undefined;
 
+const replyFlow = createReplyFlow({
+  store,
+  jira,
+  drafter: llm ? createReplyDrafter({ llm, model: config.ANALYSIS_MODEL }) : undefined,
+});
+
+/** 手动点「修复」时用被点那张卡片的线程（store 里可能已经是更新的卡片） */
+const fixThreads = new Map<string, ReplyUi>();
+
+/** 任务卡片线程里的 UI（修复进度、修复后的 Jira 评论都发在这里） */
+function threadUi(key: string): ReplyUi {
+  const pinned = fixThreads.get(key);
+  if (pinned) return pinned;
+  const ref = store.get().issues[key]?.slack;
+  if (!ref) throw new Error(`没有 ${key} 的 Slack 卡片记录`);
+  return replyUiAt(ref.channel, ref.ts);
+}
+
+const fixer = llm
+  ? createFixer({
+      store,
+      llm,
+      model: config.FIX_MODEL,
+      workspaceDir: config.WORKSPACE_DIR,
+      worktreesDir: join(dataDir, 'worktrees'),
+      bases: fixBases,
+      replyFlow,
+      replyUi: threadUi,
+      limits: {
+        maxTurns: config.FIX_MAX_TURNS,
+        maxInputTokens: config.FIX_MAX_INPUT_TOKENS,
+        maxTokensPerTurn: 16_000,
+      },
+    })
+  : undefined;
+
 /** 有效变化 → （有 Bedrock 时）AI 分析 → 分诊卡片；分析失败时退回普通提醒 */
 async function handleChange(e: IssueChangedEvent): Promise<void> {
   const notice = {
@@ -81,11 +122,24 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
     ref = await sendText(`🔍 正在分析 <${e.url}|${e.issue.key}> ${e.issue.fields.summary}…`);
     try {
       const summary = await analyze(e);
-      await sendTriage(summary, ref);
-      // 点「回复」时要用分析结果生成草稿
+      const gate = fixer
+        ? await evaluateAutoFix({
+            triage: summary,
+            autoFix: config.AUTO_FIX,
+            fix: store.get().issues[e.issue.key]?.fix,
+            bases: fixBases,
+            workspaceDir: config.WORKSPACE_DIR,
+            exec: realExec,
+          })
+        : undefined;
+      await sendTriage(summary, ref, gate?.ok ? { autoFixing: true } : { note: gate?.reason });
+      // 点「回复」/ 修复时要用分析结果；修复流程要在卡片线程里发进度，slack 也先存上
       patchIssue(store, e.issue, {
         triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) },
+        slack: ref,
       });
+      // handleChange 本身就在 watcher 的串行队列里，直接 await 即可
+      if (gate?.ok && fixer) await autoFix(e.issue.key);
     } catch (err) {
       logger.error({ err, key: e.issue.key }, 'AI 分析失败');
       await sendChangeNotice(notice, ref);
@@ -96,7 +150,22 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
   patchIssue(store, e.issue, { slack: ref });
 }
 
-function recordDecision(key: string, decision: 'defer'): void {
+/** 自动修复出错只提醒，不能让 watcher 以为通知失败而重新分析 */
+async function autoFix(key: string): Promise<void> {
+  try {
+    await fixer!.fix(key, threadUi(key));
+  } catch (err) {
+    logger.error({ err, key }, '自动修复出错');
+    const text = `❌ ${key} 自动修复出错：${String(err).slice(0, 500)}`;
+    try {
+      await threadUi(key).say(text);
+    } catch {
+      await sendText(text).catch(() => undefined);
+    }
+  }
+}
+
+function recordDecision(key: string, decision: Exclude<Decision, 'reply'>): void {
   store.update((s) => {
     const rec = s.issues[key];
     if (rec) rec.decision = decision;
@@ -107,14 +176,31 @@ onDecision('defer', async ({ issueKey, reply }) => {
   recordDecision(issueKey, 'defer');
   await reply(`⏸ 已暂缓 *${issueKey}*。之后有新的有效更新会重新分析并提醒你。`);
 });
-onReply(
-  createReplyFlow({
-    store,
-    jira,
-    drafter: llm ? createReplyDrafter({ llm, model: config.ANALYSIS_MODEL }) : undefined,
-  }),
-);
-// 修复流程在 M4 实现，暂时沿用 slack/app.ts 里的默认回执
+onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
+  if (!fixer) {
+    await reply('自动修复未启用（.env 里没有 Bedrock 配置）');
+    return;
+  }
+  if (!watcher) {
+    await reply('Jira 监控未启用，没法修复（.env 里的 Jira 配置还没填全）');
+    return;
+  }
+  recordDecision(issueKey, 'fix');
+  const ui = replyUiAt(channel, threadTs);
+  const queued = watcher.enqueueJob(issueKey, async () => {
+    fixThreads.set(issueKey, ui);
+    try {
+      await fixer.fix(issueKey, ui);
+    } catch (err) {
+      logger.error({ err, issueKey }, '修复出错');
+      await ui.say(`❌ ${issueKey} 修复出错：${String(err).slice(0, 500)}`).catch(() => undefined);
+    } finally {
+      fixThreads.delete(issueKey);
+    }
+  });
+  await reply(queued ? `🛠 已排队修复 *${issueKey}*，进度会发在这个线程里` : `⏳ ${issueKey} 已在队列中`);
+});
+onReply(replyFlow);
 
 function setupJira(): string {
   if (!jira) {
@@ -168,11 +254,16 @@ function setupJira(): string {
 }
 
 async function main(): Promise<void> {
+  // 上次进程退出时还在跑的修复：改成失败，重修时照常清理留下的 worktree
+  const interrupted = resetInterruptedFixes(store);
+  if (interrupted.length) logger.warn({ interrupted }, '上次修复被进程重启中断');
   await slackApp.start();
   logger.info('Slack Socket Mode 已连接');
   const jiraStatus = setupJira();
   const llmStatus = analyze ? `AI 分析：${config.ANALYSIS_MODEL.replace(/^.*anthropic\./, '')}` : 'AI 分析未启用';
-  await sendText(`🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus}`);
+  const fixStatus = fixer ? `自动修复：${config.AUTO_FIX ? '开' : '关（可手动点修复）'}` : '修复未启用';
+  const interruptedNote = interrupted.length ? `\n⚠️ 上次修复被重启中断：${interrupted.join('、')}（私信「分析 KEY」出新卡片后再点「修复」，会先清理上次留下的 worktree）` : '';
+  await sendText(`🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus} · ${fixStatus}${interruptedNote}`);
 }
 
 const shutdown = async (signal: string) => {

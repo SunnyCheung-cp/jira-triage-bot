@@ -19,6 +19,7 @@ import {
   withDecisionMade,
   type ActionValue,
   type ChangeNotice,
+  type TriageCardOptions,
 } from './blocks.js';
 
 export const slackApp = new App({
@@ -39,10 +40,8 @@ export interface DecisionContext {
 
 export type DecisionHandler = (ctx: DecisionContext) => Promise<void>;
 
-/** 默认处理器：M1 只回执；M4 起由 index.ts 注册真正的处理逻辑 */
-const handlers: Record<Decision, DecisionHandler> = {
-  fix: async ({ reply, issueKey }) =>
-    reply(`🛠 已收到：修复 *${issueKey}*。（修复流程在 M4 实现，目前只做按钮回执测试）`),
+/** 默认处理器；「修复」由 index.ts 用 onDecision('fix', …) 注册 */
+const handlers: Partial<Record<Decision, DecisionHandler>> = {
   defer: async ({ reply, issueKey }) =>
     reply(`⏸ 已暂缓 *${issueKey}*。任务之后有新的有效更新时会重新分析并提醒你。`),
   reply: async ({ reply, issueKey }) => reply(`💬 回复功能还没接上（${issueKey}）`),
@@ -98,8 +97,8 @@ export async function sendChangeNotice(n: ChangeNotice, ref?: MessageRef): Promi
 }
 
 /** 发送分诊卡片；传 ref 时把那条消息（"分析中…"）替换成卡片 */
-export async function sendTriage(summary: TriageSummary, ref?: MessageRef): Promise<MessageRef> {
-  const payload = { text: fallbackText(summary), blocks: triageBlocks(summary) };
+export async function sendTriage(summary: TriageSummary, ref?: MessageRef, opts?: TriageCardOptions): Promise<MessageRef> {
+  const payload = { text: fallbackText(summary), blocks: triageBlocks(summary, opts) };
   if (ref) {
     await slackApp.client.chat.update({ ...ref, ...payload });
     return ref;
@@ -176,7 +175,9 @@ function registerDecisionAction(decision: Decision): void {
     };
 
     try {
-      await handlers[decision]({ issueKey, channel, threadTs: ts, reply });
+      const handler = handlers[decision];
+      if (!handler) await reply(`「${DECISION_LABEL[decision]}」还没接上（${issueKey}）`);
+      else await handler({ issueKey, channel, threadTs: ts, reply });
     } catch (err) {
       logger.error({ err, issueKey, decision }, '处理决定时出错');
       await reply(`❌ 处理 *${issueKey}* 的「${DECISION_LABEL[decision]}」时出错：${String(err)}`);
@@ -223,6 +224,11 @@ function replyUi(client: webApi.WebClient, channel: string, threadTs: string): R
       await post(text);
     },
   };
+}
+
+/** 某张卡片线程里的 UI（修复流程、修复后的 Jira 评论用）；它的 say 也满足 FixUi */
+export function replyUiAt(channel: string, threadTs: string): ReplyUi {
+  return replyUi(slackApp.client, channel, threadTs);
 }
 
 /** 注册回复草稿相关的按钮和编辑对话框 */

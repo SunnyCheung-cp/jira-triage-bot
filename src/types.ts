@@ -27,6 +27,8 @@ export interface TriageSummary {
   recommendationReason: string;
   effort: 'S' | 'M' | 'L';
   risk: '低' | '中' | '高';
+  confidence: '高' | '中' | '低';
+  affectedRepos: string[];
   openQuestions: string[];
   reportPath?: string;
   /** 卡片底部的小字：模型、轮数、token 用量 */

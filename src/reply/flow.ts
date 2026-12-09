@@ -34,6 +34,8 @@ export interface ReplyFlow {
   send(issueKey: string, ui: ReplyUi, fromTs?: string): Promise<string>;
   /** 编辑对话框的初始内容；没有草稿时 undefined */
   draftText(issueKey: string): string | undefined;
+  /** 自动修复后发 Jira 评论，带 PR 链接 */
+  postFixComment(issueKey: string, prUrls: string[], ui: ReplyUi): Promise<string>;
 }
 
 export interface ReplyFlowOptions {
@@ -150,6 +152,71 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
             ? `✅ 已发到 Jira（状态已经是 ${TARGET_STATUS}）`
             : `✅ 已发到 Jira。⚠️ 工作流里没有到 ${TARGET_STATUS} 的转换，状态没改`;
       return `${head} ${commentUrl}`;
+    },
+
+    async postFixComment(key, prUrls, ui) {
+      if (!opts.jira) throw new Error('Jira 未启用');
+      if (sending.has(key)) throw new Error('正在发送，请稍等');
+
+      const triage = record(key)?.triage;
+      if (!triage) throw new Error(`还没有 ${key} 的分析结果`);
+
+      const prev = record(key)?.replyDraft;
+      let text: string;
+
+      // 已手动发过 fix 回复时只发链接
+      if (prev?.kind === 'fix' && prev.sentAt) {
+        text = prUrls.map((url) => `Pull request: ${url}`).join('\n');
+      } else {
+        // 生成 fix 模版 + PR 链接
+        if (!opts.drafter) throw new Error('AI 未启用');
+        const report = triage.reportFile ? await readReport(triage.reportFile).catch(() => '') : '';
+        const template = await opts.drafter({ summary: triage, report, kind: 'fix' });
+        text = template + '\n\n' + prUrls.map((url) => `Pull request: ${url}`).join('\n');
+      }
+
+      sending.add(key);
+      let id: string;
+      try {
+        ({ id } = await opts.jira.addComment(key, textToAdf(text)));
+      } finally {
+        sending.delete(key);
+      }
+      const commentUrl = opts.jira.commentUrl(key, id);
+
+      // 确定 channel/ts：有旧草稿用旧的，没有就发个新消息
+      let channel: string;
+      let ts: string;
+      if (prev) {
+        channel = prev.channel;
+        ts = prev.ts;
+        if (!prev.sentAt) {
+          // 有未发送的草稿 → retire 它
+          await ui.retire({ channel: prev.channel, ts: prev.ts });
+        }
+      } else {
+        const ref = await ui.post('已自动发到 Jira');
+        channel = ref.channel;
+        ts = ref.ts;
+      }
+
+      // 记录已发送的草稿
+      store.update((s) => {
+        const rec = s.issues[key];
+        if (rec) {
+          rec.replyDraft = { kind: 'fix', text, channel, ts, sentAt: new Date().toISOString(), commentUrl };
+        }
+      });
+
+      // 只从 new 改状态
+      const moved = await opts.jira.transitionTo(key, TARGET_STATUS, { onlyFromCategory: 'new' });
+      if (moved === 'moved') {
+        return `✅ Jira 已评论，状态改为 ${TARGET_STATUS} ${commentUrl}`;
+      } else if (moved === 'skipped' || moved === 'already') {
+        return `✅ Jira 已评论（状态不是待开始，没改） ${commentUrl}`;
+      } else {
+        return `✅ Jira 已评论。⚠️ 工作流里没有到 ${TARGET_STATUS} 的转换，状态没改 ${commentUrl}`;
+      }
     },
   };
   return flow;

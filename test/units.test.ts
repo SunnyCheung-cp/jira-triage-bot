@@ -99,6 +99,8 @@ const CARD: TriageSummary = {
   recommendationReason: 'why',
   effort: 'S',
   risk: '低',
+  confidence: '中',
+  affectedRepos: ['pathfinder-web', 'career-takes-web'],
   openQuestions: [],
 };
 
@@ -113,6 +115,21 @@ describe('Slack blocks', () => {
       actions.elements.map((e) => ('action_id' in e ? e.action_id : '')),
       ['triage_fix', 'triage_defer', 'triage_reply'],
     );
+  });
+
+  it('自动修复中的卡片没有按钮', () => {
+    const blocks = triageBlocks(CARD, { autoFixing: true });
+    assert.ok(!blocks.some((b) => b.type === 'actions'));
+    assert.ok(blocks.some((b) => b.type === 'context' && JSON.stringify(b.elements).includes('正在修复')));
+  });
+
+  it('卡片显示门槛说明', () => {
+    const blocks = triageBlocks(CARD, { note: '工作量不是 S' });
+    assert.ok(blocks.some((b) => b.type === 'context' && JSON.stringify(b.elements).includes('工作量不是 S')));
+    assert.ok(blocks.some((b) => b.type === 'actions'));
+    // 说明在按钮上方
+    const noteAt = blocks.findIndex((b) => b.type === 'context' && JSON.stringify(b.elements).includes('工作量不是 S'));
+    assert.ok(noteAt < blocks.findIndex((b) => b.type === 'actions'));
   });
 
   it('草稿块截断但保留完整文本', () => {

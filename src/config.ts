@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { parseFixBases } from './fix/repos.js';
 
 const optional = z
   .string()
@@ -38,6 +39,15 @@ const schema = z.object({
   ANALYSIS_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(2_000_000),
   WORKSPACE_DIR: z.string().default('/Users/cpuser/Desktop/office/project/career'),
 
+  // M4 自动修复：AUTO_FIX=true 时，满足门槛的任务分析完直接修；否则只能手动点「修复」
+  AUTO_FIX: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  /** 单次修复的上限：轮数、累计输入 token */
+  FIX_MAX_TURNS: z.coerce.number().int().min(3).max(100).default(40),
+  FIX_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(3_000_000),
+
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 });
 
@@ -59,3 +69,6 @@ export type Config = typeof config;
 
 export const jiraEnabled = Boolean(config.JIRA_BASE_URL && config.JIRA_EMAIL && config.JIRA_API_TOKEN);
 export const llmEnabled = Boolean(config.AWS_BEARER_TOKEN_BEDROCK && config.AWS_REGION);
+
+/** 每个仓库的修复基础分支（FIX_BASE_<仓库名>），没配的仓库用 origin/HEAD */
+export const fixBases = parseFixBases(process.env);

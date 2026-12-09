@@ -205,6 +205,8 @@ export function createAnalyzer(opts: AnalyzerOptions) {
       recommendationReason: s.recommendation_reason,
       effort: s.effort,
       risk: s.risk,
+      confidence: s.root_cause_confidence,
+      affectedRepos: s.affected_repos,
       openQuestions: s.open_questions,
       reportPath: relative(opts.displayBaseDir, file),
       meta,

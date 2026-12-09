@@ -26,6 +26,8 @@ const SUMMARY: TriageSummary = {
   recommendationReason: '影响转化',
   effort: 'S',
   risk: '低',
+  confidence: '中',
+  affectedRepos: ['pathfinder-web', 'career-takes-web'],
   openQuestions: [],
 };
 
@@ -199,5 +201,45 @@ describe('createReplyFlow', () => {
     await t.flow.start('B2C-1', t.ui);
     await t.flow.switchKind('B2C-1', t.ui);
     assert.equal(t.store.get().issues['B2C-1']!.replyDraft?.kind, 'no_fix');
+  });
+
+  it('修复评论带 PR 链接并记为已发送', async () => {
+    const t = setup();
+    const msg = await t.flow.postFixComment('B2C-1', ['https://github.com/o/r/pull/1'], t.ui);
+    assert.match(msg, /✅/);
+    assert.equal(t.comments(), 1);
+    const comment = t.fake.issues.get('B2C-1')!.issue.fields.comment!.comments[0];
+    const adfText = JSON.stringify(comment?.body);
+    assert.match(adfText, /Root cause/);
+    assert.match(adfText, /Pull request: https:\/\/github\.com\/o\/r\/pull\/1/);
+    assert.equal(t.status(), 'In Progress');
+    const draft = t.store.get().issues['B2C-1']!.replyDraft;
+    assert.ok(draft?.sentAt);
+    assert.equal(draft?.kind, 'fix');
+    assert.ok(draft?.commentUrl);
+  });
+
+  it('已手动发过 fix 回复时只发链接', async () => {
+    const t = setup();
+    await t.flow.start('B2C-1', t.ui);
+    await t.flow.send('B2C-1', t.ui);
+    assert.equal(t.drafts.length, 1, 'drafter called once for first comment');
+    await t.flow.postFixComment('B2C-1', ['https://github.com/o/r/pull/2'], t.ui);
+    assert.equal(t.drafts.length, 1, 'drafter still called only once');
+    assert.equal(t.comments(), 2);
+    const second = t.fake.issues.get('B2C-1')!.issue.fields.comment!.comments[1];
+    const adfText = JSON.stringify(second?.body);
+    assert.ok(!adfText.includes('Root cause'), 'second comment has no Root cause');
+    assert.match(adfText, /Pull request: https:\/\/github\.com\/o\/r\/pull\/2/);
+  });
+
+  it('未发送的草稿被替换', async () => {
+    const t = setup();
+    await t.flow.start('B2C-1', t.ui);
+    const oldTs = t.store.get().issues['B2C-1']!.replyDraft!.ts;
+    await t.flow.postFixComment('B2C-1', ['https://github.com/o/r/pull/1'], t.ui);
+    const retireCall = t.calls.find((c) => c[0] === 'retire');
+    assert.ok(retireCall, 'retire should be called');
+    assert.equal((retireCall![1] as { ts: string }).ts, oldTs, 'retire should use old draft ts');
   });
 });

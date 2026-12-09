@@ -18,7 +18,7 @@ export class JiraError extends Error {
   }
 }
 
-export type TransitionResult = 'moved' | 'already' | 'unavailable';
+export type TransitionResult = 'moved' | 'already' | 'unavailable' | 'skipped';
 
 /** 搜索时只取判断"有没有变化"所需的字段，详情另外拉 */
 const SEARCH_FIELDS = ['summary', 'updated', 'created', 'status', 'priority', 'issuetype', 'assignee'];
@@ -130,10 +130,20 @@ export class JiraClient {
   }
 
   /** 按目标状态名（不区分大小写）找工作流转换并执行；已经在该状态或没有这条转换时不报错 */
-  async transitionTo(key: string, statusName: string): Promise<TransitionResult> {
+  async transitionTo(
+    key: string,
+    statusName: string,
+    opts?: { onlyFromCategory?: string },
+  ): Promise<TransitionResult> {
     const target = statusName.toLowerCase();
     const issue = await this.get<JiraIssue>(`/rest/api/3/issue/${encodeURIComponent(key)}`, { fields: 'status' });
     if (issue.fields.status?.name.toLowerCase() === target) return 'already';
+
+    // 如果指定了 onlyFromCategory，检查当前状态的 category
+    if (opts?.onlyFromCategory) {
+      const currentCategory = issue.fields.status?.statusCategory?.key;
+      if (currentCategory !== opts.onlyFromCategory) return 'skipped';
+    }
 
     const path = `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`;
     const { transitions } = await this.get<{ transitions: { id: string; to?: { name: string } }[] }>(path);

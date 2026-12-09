@@ -3,6 +3,21 @@ import { dirname } from 'node:path';
 import type { ReplyKind } from './reply/draft.js';
 import type { Decision, TriageSummary } from './types.js';
 
+export interface FixRecord {
+  status: 'running' | 'failed' | 'pr_opened';
+  repos: string[];
+  branch?: string;
+  base?: Record<string, string>;
+  worktree?: string;
+  /** 机器人自己建过 worktree + 本地分支的仓库；失败后重修只清理这些 */
+  createdRepos?: string[];
+  /** 已 push 过分支的仓库（失败时需要手动处理） */
+  pushedRepos?: string[];
+  prUrls?: string[];
+  error?: string;
+  at: string;
+}
+
 export interface IssueRecord {
   /** 最近一次处理过的 Jira updated 时间 */
   updated: string;
@@ -15,6 +30,7 @@ export interface IssueRecord {
   /** 最近一次分析结果；reportFile 是完整报告的绝对路径 */
   triage?: TriageSummary & { reportFile?: string };
   replyDraft?: ReplyDraftRecord;
+  fix?: FixRecord;
 }
 
 export interface ReplyDraftRecord {

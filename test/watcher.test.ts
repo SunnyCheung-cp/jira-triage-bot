@@ -170,4 +170,27 @@ describe('JiraWatcher', () => {
       [['B2C-1', 'webhook']],
     );
   });
+  it('enqueueJob 和轮询共用串行队列', async () => {
+    await watcher.pollOnce();
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    hook = () => order.push('poll-change');
+    assert.ok(
+      watcher.enqueueJob('B2C-1', async () => {
+        order.push('job-start');
+        await gate;
+        order.push('job-end');
+      }),
+    );
+    assert.equal(watcher.enqueueJob('B2C-1', async () => {}), false);
+    fake.advance(5);
+    fake.comment('B2C-1', ALICE, '又复现了');
+    assert.ok(watcher.triggerPoll('manual'));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(order, ['job-start']);
+    release();
+    await watcher.idle();
+    assert.deepEqual(order, ['job-start', 'job-end', 'poll-change']);
+  });
 });

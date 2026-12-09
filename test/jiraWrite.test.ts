@@ -43,4 +43,19 @@ describe('Jira 写操作', () => {
       return true;
     });
   });
+
+  it('只从 new 改状态', async () => {
+    const { fake, jira } = setup();
+    fake.addIssue('B2C-1');
+    // To Do (category new) → moved
+    assert.equal(await jira.transitionTo('B2C-1', 'In Progress', { onlyFromCategory: 'new' }), 'moved');
+    assert.equal(fake.issues.get('B2C-1')!.issue.fields.status?.name, 'In Progress');
+
+    // 手动设成 indeterminate → skipped, 不调转换
+    fake.issues.get('B2C-1')!.issue.fields.status = { name: 'In STG', statusCategory: { key: 'indeterminate' } };
+    const before = fake.requests.filter((r) => r.includes('POST') && r.includes('transitions')).length;
+    assert.equal(await jira.transitionTo('B2C-1', 'In Progress', { onlyFromCategory: 'new' }), 'skipped');
+    const after = fake.requests.filter((r) => r.includes('POST') && r.includes('transitions')).length;
+    assert.equal(before, after, 'should not POST transitions when skipped');
+  });
 });

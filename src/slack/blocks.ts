@@ -42,7 +42,16 @@ export interface ActionValue {
   issueKey: string;
 }
 
-export function triageBlocks(s: TriageSummary): KnownBlock[] {
+export interface TriageCardOptions {
+  /** 按钮上方的说明（例如没满足自动修复门槛的原因） */
+  note?: string;
+  /** 已满足门槛、正在自动修复：不显示按钮 */
+  autoFixing?: boolean;
+}
+
+const contextLine = (text: string): KnownBlock => ({ type: 'context', elements: [{ type: 'mrkdwn', text: clip(text) }] });
+
+export function triageBlocks(s: TriageSummary, opts: TriageCardOptions = {}): KnownBlock[] {
   const titleLink = s.issueUrl ? `<${s.issueUrl}|${s.issueKey}>` : s.issueKey;
   const value = JSON.stringify({ issueKey: s.issueKey } satisfies ActionValue);
 
@@ -76,6 +85,12 @@ export function triageBlocks(s: TriageSummary): KnownBlock[] {
     blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: footer }] });
   }
 
+  if (opts.autoFixing) {
+    blocks.push(contextLine('🤖 符合自动修复条件，正在修复…'));
+    return blocks;
+  }
+  if (opts.note) blocks.push(contextLine(`🤖 自动修复：${opts.note}`));
+
   blocks.push({
     type: 'actions',
     block_id: 'triage_decision',
@@ -90,7 +105,7 @@ export function triageBlocks(s: TriageSummary): KnownBlock[] {
           title: { type: 'plain_text', text: '确认修复？' },
           text: {
             type: 'mrkdwn',
-            text: `将在本地仓库为 *${s.issueKey}* 新建分支并修改代码（不会 push、不会改 Jira）。`,
+            text: `将在 worktree 里为 *${s.issueKey}* 新建 fix 分支改代码，检查通过后 push 并开 PR，再在 Jira 发一条带 PR 链接的评论（状态是待办时改到 In Progress）。`,
           },
           confirm: { type: 'plain_text', text: '开始修复' },
           deny: { type: 'plain_text', text: '取消' },

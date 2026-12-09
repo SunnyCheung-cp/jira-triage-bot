@@ -112,6 +112,11 @@ export class JiraWatcher {
     });
   }
 
+  /** 其它任务（例如修复）放进同一个串行队列，避免和分析同时改仓库；同 key 已在排队时返回 false */
+  enqueueJob(key: string, job: () => Promise<void>): boolean {
+    return this.queue.enqueue(`fix:${key}`, job);
+  }
+
   idle(): Promise<void> {
     return this.queue.idle();
   }

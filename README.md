@@ -1,6 +1,6 @@
 # jira-triage-bot
 
-Jira 分诊 Slack 机器人：Jira 任务更新 → AI 分析原因 / 修复方案 / 影响 → Slack 私信里点 **修复 / 暂缓 / 回复** → 选修复后在本地仓库改代码并回贴 diff；选回复生成英文 Jira 评论草稿，确认后发到 Jira。
+Jira 分诊 Slack 机器人：Jira 任务更新 → AI 分析原因 / 修复方案 / 影响 → Slack 私信里点 **修复 / 暂缓 / 回复** → 选修复（或满足门槛时自动）在 worktree 里改代码、检查通过后开 PR 并回 Jira；选回复生成英文 Jira 评论草稿，确认后发到 Jira。
 
 架构与里程碑见 [`docs/PLAN.md`](docs/PLAN.md)。
 
@@ -9,7 +9,7 @@ Jira 分诊 Slack 机器人：Jira 任务更新 → AI 分析原因 / 修复方�
 - [x] **M1** 项目骨架 + Slack 私信 + 按钮往返
 - [x] **M2** Jira 轮询（预留 webhook）+ 有效变化判断 + 去重 + 启动补抓
 - [x] **M3** AI 分析（Bedrock Sonnet，只读工具）→ 分诊卡片 + 完整报告
-- [ ] M4 修复流程 + 危险命令拦截
+- [ ] M4 修复流程 → PR + Jira 评论；满足门槛时自动修（代码完成，待实测）
 - [ ] M5 每日 10:00 汇总 + launchd 常驻
 - [ ] M6 加固
 
@@ -92,6 +92,26 @@ npm run demo            # 发一张示例分诊卡片
 - [ ] 点 **回复** → 线程里出现英文草稿（需要修复：Root cause / After the fix / QA suggestions；不需要修复：Why this doesn't need a fix）；**编辑** 能改、**换成另一种** 能重新生成
 - [ ] 草稿点 **发送到 Jira** → Jira 上出现格式正确的评论；需要修复时状态变成 In Progress；草稿按钮换成“已发送到 Jira”
 - [ ] 看一下卡片底部的 token 用量，评估成本是否可以接受
+
+## M4 上手：修复 → PR
+
+1. 本机 `gh auth status` 已登录，对目标仓库有 push 权限。
+2. 需要时在 `.env` 配基础分支，例如 `FIX_BASE_PATHFINDER_WEB=release/new-years-sale`；没配用 `origin/HEAD`。
+3. `AUTO_FIX` 默认 `false`：卡片上只提示是否符合自动修复条件，要手动点 **修复**。手动跑通后再改成 `true`。
+4. 修复在 `data/worktrees/<KEY>/<repo>` 里做，主仓库的分支和未提交改动不受影响；PR 开好后 worktree 会删掉，失败时保留，线程里会写路径。
+
+**安全边界：** 模型只能读代码和在 worktree 里改文件；不能改锁文件、`.env`、`node_modules`、`.git`、ESLint / tsconfig / package.json / lint-staged / husky 配置、CI / 部署配置（`.circleci/`、`.github/`、`netlify.toml`）和以 `-` 开头的路径；提交前机器人按同一套规则再查一遍所有改动文件，命中就不提交；不能 push、跑 git 写命令或 `gh`、改 Jira。commit、push（只推本次新建的 `fix/<KEY>-*` 分支）、开 PR、Jira 评论都由机器人代码做。
+
+**M4 验收：**
+
+- [ ] 找一个小 bug，卡片上点 **修复** → 线程里依次出现进度，最后是 ✅ 已开 PR、diff 统计和检查结果
+- [ ] PR 标题是 `fix: <subject> [KEY]`，基础分支正确，commit 没有 Co-Authored-By
+- [ ] Jira 上出现带 PR 链接的英文评论；任务原来是待办时状态变成 In Progress，已经在进行中则不动
+- [ ] `data/worktrees/<KEY>` 已删除；主仓库的当前分支没变
+- [ ] 不满足门槛的卡片在按钮上方写出原因（例如"工作量是 M，不是 S"）
+- [ ] `AUTO_FIX=true` 重启后，满足门槛的任务卡片显示"🤖 符合自动修复条件，正在修复…"且没有按钮，自动跑完同样的流程
+- [ ] 检查不通过时（可以挑一个会引入类型错误的任务）：线程里写明停在「检查」、重试一次后仍未通过的错误和 worktree 位置；私信「分析 KEY」出新卡片后再点修复，会先清理旧 worktree
+- [ ] 修复中途重启机器人：上线消息提示上次修复中断，记录变成失败
 
 ## 命令
 

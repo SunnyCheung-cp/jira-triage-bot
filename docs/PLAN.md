@@ -10,7 +10,7 @@
 1. Jira 上分配给我的任务一有更新，Webhook 就推到我 Mac 上的机器人。
 2. 机器人只读分析代码，写出原因、修复方案、影响范围和建议，发到我的 Slack 私信。
 3. 私信里有三个按钮：**修复 / 暂缓 / 回复**（2026-12-08 起「关闭」改为「回复」：生成英文评论草稿，确认后发到 Jira）。
-4. 点"修复"后，机器人在本地仓库建分支、改代码、跑 typecheck 和 ESLint，然后把 diff 摘要和检查结果回贴到同一个消息线程里。它**不会 push，不会改 Jira 状态，也不会发 Jira 评论**。
+4. 点"修复"后（或 `AUTO_FIX=true` 且满足门槛时自动），机器人在 worktree 里建 `fix/<KEY>-*` 分支、改代码、跑 typecheck 和 ESLint，通过后 push 这个新分支、开 PR，在 Jira 发一条带 PR 链接的评论（状态是待办类别时改到 In Progress），并把 PR 链接、diff 摘要和检查结果回贴到同一个消息线程里（2026-12-08 起，见 decisions.md #11）。
 5. 每天 10:00 发一份汇总，列出所有还没处理的任务。
 
 ## 2. 架构
@@ -56,13 +56,12 @@ Jira Cloud ──(Automation: Send web request)──▶ ngrok 固定域名 ─�
 4. 分析 Agent 的权限：只允许 `Read/Grep/Glob`，以及白名单里的 Bash 命令（`git status/log/diff/blame`）。提示词沿用现有的 `/ticket` 流程，即收集信息、分析，然后停下等待。
 5. 输出分两份：Slack 里发 Block Kit 摘要（标题、建议、工作量、风险，再加三个按钮）；完整报告写入 `jira-triage/reports/`，消息里附上路径。
 
-**点"修复"**
-1. 只响应我自己的 Slack user ID，别人点了也不执行。
-2. 先检查工作区：如果目标仓库有未提交的改动，就在消息线程里提示我，然后停下，不会动任何文件。
-3. 在线程里问基于哪个分支开新分支，给两个按钮："默认分支"和"当前分支（例如 `release/new-years-sale`）"。
-4. 修复 Agent 新建 `fix|feat/<KEY>-<简述>` 分支，做最小正确的改动，然后跑 typecheck 和 ESLint，并区分原来就有的错误和这次新增的错误。
-5. 通过 SDK 的 hook 硬性拦截以下命令：`git push`、`reset`、`rebase`、`merge`、`checkout` 到其他已有分支、`rm -rf`，以及任何部署命令。
-6. 回贴 diff 统计、关键改动片段和检查结果，并标出提交信息格式 `<type>: <描述> [KEY]`。要不要 commit，再加一个按钮让我确认。
+**点"修复" / 自动修复**（设计见 `docs/superpowers/specs/2026-12-08-m4-auto-fix-design.md`，决定见 [decisions.md #11](decisions.md)）
+1. 分析完先算门槛：建议 fix、置信度高、工作量 S、风险低、单仓库且在检查表里、主仓库本地分支等于基础分支、没有进行中 / 已开 PR / 失败的修复记录。全满足且 `AUTO_FIX=true`（默认 false）时卡片不显示按钮，直接在同一个队列任务里开始修；否则卡片按钮上方写出原因，可以手动点「修复」（只响应我自己的 Slack user ID）。
+2. 基础分支按仓库配：`FIX_BASE_<REPO>`，没配用 `origin/HEAD`。在 `data/worktrees/<KEY>/<repo>` 从基础分支建 `fix/<KEY>-<简述>`，主仓库的分支和未提交改动都不动。
+3. 先跑一遍基线 typecheck；修复 Agent 只有只读工具和 `edit_file` / `write_file` / `run_checks`，不能改锁文件、`.env`、`node_modules`、`.git`、lint / tsconfig / package.json / husky 配置、`.circleci/` / `.github/` / `netlify.toml`、以 `-` 开头的路径（提交前按同一规则再查改动文件），不能 push、跑 git 写命令或 `gh`、改 Jira。
+4. 机器人检查：typecheck 只看新增错误 + 改动文件的 ESLint；不过就带着结果让 Agent 重试一次，还不过就停下，在线程里说停在哪一步、worktree 留在哪。
+5. 通过后由机器人代码 commit（`fix: <subject> [KEY]`）、只 push 本次新建的分支、`gh pr create`，然后在 Jira 发一条带 PR 链接的英文评论，状态类别是 new 时改到 In Progress。线程里回贴 PR 链接、diff 统计和检查结果，最后删掉 worktree。
 
 **暂缓**：只记在本地。**回复**：见 `docs/superpowers/specs/2026-12-08-reply-button-design.md`。之后任务有新的有效更新时，重新分析并再次提醒我。
 
@@ -76,7 +75,7 @@ Jira Cloud ──(Automation: Send web request)──▶ ngrok 固定域名 ─�
 | M1 ✅（代码完成，待 Slack 审批后实测） | 项目骨架 + Slack 私信 + 按钮往返 | 我点按钮后，机器人在线程里回复 |
 | M2 ✅ | 轮询（预留 webhook）+ Jira REST + 有效变化判断 + 去重 + 启动补抓 | 别人评论你的任务，5 分钟内收到提醒；自己的改动不提醒 |
 | M3 ✅（代码完成，待实测） | 分析 Agent（只读）+ Slack 报告 | 拿一个真实任务跑出报告，并且引用了具体的文件和行号 |
-| M4 | 修复流程 + 危险命令拦截 + 回贴 diff | 在测试分支上改通一个小 bug；`git push` 确认被拦截 |
+| M4 ✅（代码完成，待实测） | 修复流程（worktree → 检查 → PR → Jira 评论）+ 自动修复门槛 | 手动点修复跑通一次：开出 PR、Jira 有评论、状态正确；`AUTO_FIX=true` 后满足门槛的任务自动跑 |
 | M5 | 10:00 汇总 + launchd 常驻 + 停用旧的定时任务 `jira-triage-daily` | 重启 Mac 后机器人自动在线 |
 | M6 | 加固：日志、重试、单次 token 预算上限、报错时私信通知我 | 故意让 Bedrock 报错，能收到提醒 |
 

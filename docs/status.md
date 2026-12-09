@@ -10,7 +10,7 @@
 | M2 | Jira 轮询、有效变化判断、去重、启动补抓 | ✅ | ⏳ | 等 M1（Jira Token 已经准备好） |
 | M3 | AI 分析（只读 Agent）→ 分诊卡片 + 报告 | ✅ | ⏳ | **模型接入**：Bedrock 上的 Claude 受地区限制，要改接 Qwen 或 DeepSeek（见 [decisions.md #8](decisions.md)） |
 | M3.5 | 「回复」按钮：英文草稿 → 编辑 / 换模版 → 发 Jira 评论（需要修复时改 In Progress） | ✅ | ⏳ | 等 M1 和模型接入 |
-| M4 | 修复流程：建分支、改代码、跑 typecheck 和 lint、回贴 diff、拦截危险命令 | — | — | 等 M3 跑通 |
+| M4 | 修复流程：worktree 建 fix 分支、改代码、typecheck + lint、push、开 PR、Jira 评论；满足门槛时自动修（`AUTO_FIX`，默认关） | ✅ | ⏳ | 等 M3 跑通；本机 `gh` 需登录 |
 | M5 | 每日 10:00 汇总、launchd 开机自启、停用桌面应用里的 `jira-triage-daily` 定时任务 | — | — | — |
 | M6 | 加固：失败提醒、单次预算、日志整理 | — | — | — |
 
@@ -36,7 +36,7 @@
 1. 选定模型平台，申请 API Key。
 2. 在 `src/llm/` 里新增这个平台的接入，加上 `LLM_PROVIDER` 切换和测试。
 3. Slack 审批通过后，按 README 里 M1 → M2 → M3 的验收清单依次实测。
-4. 开始做 M4。
+4. 按 README 里的 M4 清单实测：先手动点「修复」跑通一次，再考虑开 `AUTO_FIX=true`。
 
 ## 已知问题
 

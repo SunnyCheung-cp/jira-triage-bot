@@ -1,7 +1,8 @@
 # jira-triage-bot
 
 Personal Slack bot: Jira update → Claude Agent analysis → Slack DM with Fix / Defer / Reply buttons →
-on Fix, edit code in the local CareerTakes repos and report the diff. Single user (the owner), runs on
+on Fix (or automatically when `AUTO_FIX=true` and the gate passes), fix in a git worktree, run checks,
+push a `fix/<KEY>-*` branch, open a PR and comment on Jira. Single user (the owner), runs on
 the owner's Mac. Plan and milestones: `docs/PLAN.md` — keep its milestone table and README checklist
 current.
 
@@ -23,12 +24,20 @@ src/
 ├── queue.ts          # serial queue — one job at a time
 ├── jira/client.ts    # REST v3 (search/jql, issue, changelog, comment, transitions), Basic auth
 ├── jira/changes.ts   # pure: what counts as a meaningful change
-├── jira/watcher.ts   # poll loop, baseline, catch-up, triggerIssue()
+├── jira/watcher.ts   # poll loop, baseline, catch-up, triggerIssue(), enqueueJob() (same serial queue)
 ├── jira/webhook.ts   # optional receiver (TRIGGER_MODE=webhook)
 ├── llm/types.ts      # provider-neutral message/tool types (Converse-shaped)
 ├── llm/bedrock.ts    # Bedrock Converse client, prompt-cache points, retries
 ├── agent/tools.ts    # read-only tools + Workspace path guard
 ├── agent/loop.ts     # tool-use loop with turn/token limits and a finish tool
+├── agent/writeTools.ts # fix-agent tools: edit_file / write_file (resolveForWrite deny list) + run_checks
+├── fix/gate.ts       # auto-fix gate (pure) + evaluateAutoFix (reads the local branch)
+├── fix/repos.ts      # per-repo typecheck commands, FIX_BASE_<REPO> parsing
+├── fix/exec.ts       # execFile wrapper with timeouts (no shell)
+├── fix/git.ts        # worktree / branch / push helpers
+├── fix/checks.ts     # typecheck baseline vs after, ESLint on changed files
+├── fix/prompts.ts    # fix prompts, submit_fix schema, PR body
+├── fix/pipeline.ts   # worktree → agent → checks → commit → push → PR → Jira comment; resetInterruptedFixes
 ├── triage/analyze.ts # prompts, submit_triage schema, report file, TriageSummary
 ├── reply/draft.ts    # English Jira reply drafts (submit_reply, fix / no_fix templates)
 ├── reply/flow.ts     # reply flow: draft → edit / switch → send comment (+ In Progress)
@@ -43,7 +52,7 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - `npm run typecheck` and `npm test` must pass before every commit. New Jira behaviour gets a test
   against `test/fakeJira.ts` — no real tokens in tests.
 - Only `index.ts` and `slack/*` may import `config.ts` (it validates Slack env and exits); `jira/*`,
-  `store.ts`, `queue.ts` and future agent code take settings as options so tests run without a `.env`.
+  `store.ts`, `queue.ts`, `agent/*`, `fix/*` and `reply/*` take settings as options so tests run without a `.env`.
 - Every tool path goes through `Workspace.resolve()` (realpath + root check + secret-file deny list).
   Tools never spawn a shell: `execFile` with an args array only. New tools or git args need a test in
   `test/agent.test.ts` proving the unsafe variant is rejected.
@@ -52,12 +61,24 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - Import Block Kit types from `@slack/types` (Bolt does not re-export `KnownBlock`).
 - Only `SLACK_OWNER_USER_ID` may trigger actions; non-owners get an ephemeral refusal.
 - Secrets live only in `.env` (git-ignored); add every new variable to `.env.example` and `config.ts`.
-- Safety contract for the fix agent (M4): never `git push`, `reset`, `rebase`, `merge`, switch to an
-  existing branch, delete files outside the target repo, deploy, or transition/comment on Jira. Stop
-  and ask in the Slack thread when the target repo has uncommitted changes. Follow the target
-  workspace's `CLAUDE.md` (`/Users/cpuser/Desktop/office/project/career/CLAUDE.md`).
-- Jira writes happen only after the owner clicks 「发送到 Jira」 on a reply draft: one comment, plus a
-  move to `In Progress` for fix-type replies. Nothing else writes to Jira.
+- Safety contract for the fix agent (M4): the model only gets read-only tools plus `edit_file` /
+  `write_file` / `run_checks` inside `<DATA_DIR>/worktrees/<KEY>/`. It cannot push, run any git write
+  command, run `gh`, or touch Jira. Writes are refused for lock files, `.env*` / keys, anything under
+  `node_modules` or `.git`, ESLint / `tsconfig*.json` / `package.json` / lint-staged configs, `.husky/`,
+  CI / deploy config (`.circleci/`, `.github/`, `netlify.toml`) and any path segment starting with `-`.
+  The rules live once in `isProtectedPath()` (`agent/tools.ts`): `resolveForWrite` applies it to the lexical
+  and real paths, and the pipeline re-checks every changed file at 「提交」 and refuses to commit. ESLint gets
+  files as `./<path>` so a file name can never be parsed as an option.
+  The main checkout is never switched or modified (work happens in a worktree from the base branch).
+  Follow the target workspace's `CLAUDE.md` (`/Users/cpuser/Desktop/office/project/career/CLAUDE.md`).
+- Bot code (not the model) commits, then pushes only the `fix/<KEY>-*` branch it created in this run —
+  never an existing branch, no merge, no force push — and opens the PR with `gh`.
+- Auto-fix runs only when `AUTO_FIX=true` (default `false`) and the gate passes (`fix/gate.ts`:
+  recommendation fix, confidence 高, effort S, risk 低, one repo in `REPO_CHECKS`, local branch == base,
+  no running / pr_opened / failed record). Otherwise the card shows the reason and the 修复 button.
+- Jira writes: (1) the owner clicks 「发送到 Jira」 on a reply draft — one comment, plus a move to
+  `In Progress` for fix-type replies; (2) a fix that opened a PR — one comment with the PR links, and a
+  move to `In Progress` only when the status category is `new`. Nothing else writes to Jira.
 - User-facing Slack text is Chinese; code, comments for APIs and commits are English-or-Chinese as
   already used in the file.
 - Commits: Conventional Commits, one-line subject, no `Co-Authored-By` / "Generated with" lines.

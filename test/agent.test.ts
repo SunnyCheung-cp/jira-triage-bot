@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { runAgent } from '../src/agent/loop.js';
-import { readOnlyTools, Workspace, type Tool } from '../src/agent/tools.js';
+import { readOnlyTools, ToolError, Workspace, type Tool } from '../src/agent/tools.js';
+import { fixTools } from '../src/agent/writeTools.js';
 import { BedrockClient } from '../src/llm/bedrock.js';
 import { createAnalyzer, SUBMIT_TOOL } from '../src/triage/analyze.js';
 import { ALICE, FakeJira } from './fakeJira.js';
@@ -200,6 +201,8 @@ describe('createAnalyzer', () => {
     assert.equal(summary.trigger, '新评论');
     assert.match(summary.rootCause, /置信度：高/);
     assert.match(summary.impact, /涉及仓库：web-a/);
+    assert.equal(summary.confidence, '高');
+    assert.deepEqual(summary.affectedRepos, ['web-a']);
     assert.equal(summary.reportPath, '20261208-1430-B2C-9.md');
     assert.match(summary.meta!, /claude-sonnet-5-5 · 1 轮/);
     assert.match(readFileSync(join(reports, summary.reportPath!), 'utf8'), /## 排查/);
@@ -261,5 +264,321 @@ describe('BedrockClient', () => {
       client.converse({ model: 'm', system: '', messages: [], tools: [], maxTokens: 1 }),
       /不支持当前所在地区/,
     );
+  });
+});
+
+describe('写文件工具', () => {
+  let root: string;
+  let tools: Map<string, Tool>;
+  before(() => {
+    root = makeWorkspace();
+    tools = new Map(fixTools(new Workspace(root), { runChecks: async () => 'checks passed' }).map((t) => [t.spec.name, t]));
+  });
+  const run = (name: string, input: Record<string, unknown>) => tools.get(name)!.run(input);
+
+  it('edit_file 唯一匹配才替换', async () => {
+    const path = 'web-a/src/campaigns.ts';
+    const original = readFileSync(join(root, path), 'utf8');
+
+    // 唯一匹配 - 应该成功
+    const result = await run('edit_file', {
+      path,
+      old: "  end: '2026-12-31 23:59:59',",
+      new: "  end: '2026-12-31T23:59:59Z',"
+    });
+    assert.match(result, /已修改/);
+    const updated = readFileSync(join(root, path), 'utf8');
+    assert.match(updated, /2026-12-31T23:59:59Z/);
+    assert.notEqual(updated, original);
+
+    // 恢复
+    writeFileSync(join(root, path), original);
+  });
+
+  it('edit_file 找不到时报错且不改文件', async () => {
+    const path = 'web-a/src/campaigns.ts';
+    const original = readFileSync(join(root, path), 'utf8');
+
+    await assert.rejects(
+      run('edit_file', { path, old: 'nonexistent', new: 'x' }),
+      /没找到要替换的内容/
+    );
+
+    const unchanged = readFileSync(join(root, path), 'utf8');
+    assert.equal(unchanged, original);
+  });
+
+  it('edit_file 多次匹配时报错且不改文件', async () => {
+    const path = 'web-a/src/campaigns.ts';
+    const original = readFileSync(join(root, path), 'utf8');
+
+    // 添加一行让 "name:" 出现两次
+    writeFileSync(join(root, path), original + "\n// name: test\n");
+
+    await assert.rejects(
+      run('edit_file', { path, old: 'name:', new: 'x' }),
+      /出现了 2 次/
+    );
+
+    // 恢复
+    writeFileSync(join(root, path), original);
+  });
+
+  it('edit_file 不会破坏替换文本中的 $', async () => {
+    const path = 'web-a/src/campaigns.ts';
+    const original = readFileSync(join(root, path), 'utf8');
+
+    // 替换为包含 $ 的文本
+    await run('edit_file', {
+      path,
+      old: "  name: 'new-year',",
+      new: "  name: '$$dollar$$',"
+    });
+
+    const updated = readFileSync(join(root, path), 'utf8');
+    assert.match(updated, /\$\$dollar\$\$/);
+
+    // 恢复
+    writeFileSync(join(root, path), original);
+  });
+
+  it('edit_file 文件不存在时抛 ToolError', async () => {
+    await assert.rejects(
+      run('edit_file', { path: 'web-a/src/nonexistent.ts', old: 'x', new: 'y' }),
+      (e) => e instanceof ToolError && /文件不存在/.test(e.message)
+    );
+  });
+
+  it('拒绝改检查配置和会被执行的配置文件', async () => {
+    const dir = join(root, 'web-a');
+    mkdirSync(join(dir, '.husky'), { recursive: true });
+    mkdirSync(join(dir, 'pkg'), { recursive: true });
+    const protectedFiles = [
+      'eslint.config.js',
+      'ESLint.Config.mjs',
+      '.eslintrc.json',
+      '.eslintrc',
+      'tsconfig.json',
+      'tsconfig.app.json',
+      'pkg/package.json',
+      'package.json',
+      '.husky/pre-commit',
+      'lint-staged.config.js',
+      '.lintstagedrc',
+      '.lintstagedrc.json',
+    ];
+    for (const f of protectedFiles) writeFileSync(join(dir, f), 'ORIGINAL');
+    // 通过符号链接目录绕过 .husky 也要拒绝
+    symlinkSync(join(dir, '.husky'), join(dir, 'hooks-link'));
+    try {
+      for (const f of protectedFiles) {
+        const path = `web-a/${f}`;
+        await assert.rejects(
+          run('write_file', { path, content: 'x' }),
+          (e) => e instanceof ToolError && e.message.includes(f.split('/').at(-1)!),
+          `write_file ${f}`,
+        );
+        await assert.rejects(
+          run('edit_file', { path, old: 'ORIGINAL', new: 'x' }),
+          (e) => e instanceof ToolError,
+          `edit_file ${f}`,
+        );
+        assert.equal(readFileSync(join(dir, f), 'utf8'), 'ORIGINAL', f);
+      }
+      await assert.rejects(
+        run('write_file', { path: 'web-a/.husky/new-hook', content: 'x' }),
+        (e) => e instanceof ToolError && /\.husky/.test(e.message),
+      );
+      await assert.rejects(run('write_file', { path: 'web-a/hooks-link/pre-push', content: 'x' }), (e) => e instanceof ToolError);
+      assert.equal(existsSync(join(dir, '.husky', 'pre-push')), false);
+      // 普通文件不受影响
+      assert.match(await run('write_file', { path: 'web-a/src/tsconfig-notes.ts', content: 'x' }), /已写入/);
+    } finally {
+      for (const f of [...protectedFiles, 'src/tsconfig-notes.ts', 'hooks-link']) rmSync(join(dir, f), { recursive: true, force: true });
+      rmSync(join(dir, '.husky'), { recursive: true, force: true });
+      rmSync(join(dir, 'pkg'), { recursive: true, force: true });
+    }
+  });
+
+  it('拒绝以 - 开头的路径段（防止被当成 ESLint 等命令的参数）', async () => {
+    const dir = join(root, 'web-a');
+    const dashPaths = ['web-a/--config=x.mjs', 'web-a/src/-x.ts', 'web-a/-rf/x.ts'];
+    mkdirSync(join(dir, '-rf'), { recursive: true });
+    try {
+      for (const path of dashPaths) {
+        await assert.rejects(
+          run('write_file', { path, content: 'export default {}' }),
+          (e) => e instanceof ToolError && /以 - 开头/.test(e.message),
+          `write_file ${path}`,
+        );
+        assert.equal(existsSync(join(root, path)), false, `${path} must not be created`);
+      }
+      for (const path of dashPaths) writeFileSync(join(root, path), 'ORIGINAL');
+      for (const path of dashPaths) {
+        await assert.rejects(
+          run('edit_file', { path, old: 'ORIGINAL', new: 'x' }),
+          (e) => e instanceof ToolError && /以 - 开头/.test(e.message),
+          `edit_file ${path}`,
+        );
+        assert.equal(readFileSync(join(root, path), 'utf8'), 'ORIGINAL', path);
+      }
+      // 名字中间有 - 的普通文件不受影响
+      assert.match(await run('write_file', { path: 'web-a/src/a-b.ts', content: 'x' }), /已写入/);
+    } finally {
+      for (const path of [...dashPaths, 'web-a/src/a-b.ts']) rmSync(join(root, path), { force: true });
+      rmSync(join(dir, '-rf'), { recursive: true, force: true });
+    }
+  });
+
+  it('拒绝改 CI / 部署配置（.circleci、.github、netlify.toml）', async () => {
+    const dir = join(root, 'web-a');
+    mkdirSync(join(dir, '.circleci'), { recursive: true });
+    mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
+    mkdirSync(join(dir, '.CircleCI'), { recursive: true });
+    const files = ['.circleci/config.yml', '.github/workflows/x.yml', 'netlify.toml', 'Netlify.TOML', '.CircleCI/config.yml'];
+    for (const f of files) writeFileSync(join(dir, f), 'ORIGINAL');
+    // 通过符号链接目录绕过也要拒绝
+    symlinkSync(join(dir, '.circleci'), join(dir, 'ci-link'));
+    try {
+      for (const f of files) {
+        const path = `web-a/${f}`;
+        await assert.rejects(
+          run('write_file', { path, content: 'x' }),
+          (e) => e instanceof ToolError && e.message.includes(f.split('/').at(-1)!),
+          `write_file ${f}`,
+        );
+        await assert.rejects(run('edit_file', { path, old: 'ORIGINAL', new: 'x' }), (e) => e instanceof ToolError, `edit_file ${f}`);
+        assert.equal(readFileSync(join(dir, f), 'utf8'), 'ORIGINAL', f);
+      }
+      await assert.rejects(
+        run('write_file', { path: 'web-a/.github/workflows/new.yml', content: 'x' }),
+        (e) => e instanceof ToolError && /\.github/.test(e.message),
+      );
+      assert.equal(existsSync(join(dir, '.github', 'workflows', 'new.yml')), false);
+      await assert.rejects(run('write_file', { path: 'web-a/ci-link/new.yml', content: 'x' }), (e) => e instanceof ToolError);
+      assert.equal(existsSync(join(dir, '.circleci', 'new.yml')), false);
+    } finally {
+      for (const d of ['.circleci', '.github', '.CircleCI', 'netlify.toml', 'Netlify.TOML', 'ci-link']) rmSync(join(dir, d), { recursive: true, force: true });
+    }
+  });
+
+  it('write_file 拒绝危险路径', async () => {
+    // Create symlinks for testing
+    const outside = mkdtempSync(join(tmpdir(), 'outside-'));
+    writeFileSync(join(outside, 'victim.txt'), 'original');
+
+    // Final-file symlink to outside
+    symlinkSync(join(outside, 'victim.txt'), join(root, 'web-a', 'src', 'link.ts'));
+    await assert.rejects(
+      run('write_file', { path: 'web-a/src/link.ts', content: 'hacked' }),
+      (e) => e instanceof ToolError && /符号链接/.test(e.message)
+    );
+    assert.equal(readFileSync(join(outside, 'victim.txt'), 'utf8'), 'original'); // unchanged
+
+    // Dangling symlink to outside
+    symlinkSync(join(outside, 'new.txt'), join(root, 'web-a', 'src', 'dangling.ts'));
+    await assert.rejects(
+      run('write_file', { path: 'web-a/src/dangling.ts', content: 'created' }),
+      (e) => e instanceof ToolError && /符号链接/.test(e.message)
+    );
+    assert.equal(existsSync(join(outside, 'new.txt')), false); // not created
+
+    // In-root symlink to .env
+    symlinkSync(join(root, 'web-a', '.env'), join(root, 'web-a', 'src', 'envlink.ts'));
+    const originalEnv = readFileSync(join(root, 'web-a', '.env'), 'utf8');
+    await assert.rejects(
+      run('write_file', { path: 'web-a/src/envlink.ts', content: 'hacked' }),
+      (e) => e instanceof ToolError && /符号链接/.test(e.message)
+    );
+    assert.equal(readFileSync(join(root, 'web-a', '.env'), 'utf8'), originalEnv); // unchanged
+
+    // Dir symlink to .git
+    symlinkSync(join(root, 'web-a', '.git'), join(root, 'web-a', 'src', 'g'));
+    await assert.rejects(
+      run('write_file', { path: 'web-a/src/g/config', content: 'hacked' }),
+      (e) => e instanceof ToolError && /符号链接/.test(e.message)
+    );
+
+    // Case variants: .GIT
+    mkdirSync(join(root, 'web-a', '.GIT'), { recursive: true });
+    await assert.rejects(
+      run('write_file', { path: 'web-a/.GIT/config', content: 'x' }),
+      (e) => e instanceof ToolError && /\.git/i.test(e.message)
+    );
+
+    // Case variants: Node_Modules
+    await assert.rejects(
+      run('write_file', { path: 'web-a/Node_Modules/lib/x.ts', content: 'x' }),
+      (e) => e instanceof ToolError && /node_modules/i.test(e.message)
+    );
+
+    // Absolute path
+    await assert.rejects(
+      run('write_file', { path: '/tmp/evil.txt', content: 'x' }),
+      (e) => e instanceof ToolError && /超出工作区/.test(e.message)
+    );
+
+    // Directory target
+    await assert.rejects(
+      run('write_file', { path: 'web-a/src', content: 'x' }),
+      (e) => e instanceof ToolError && /目录/.test(e.message)
+    );
+
+    // .env 文件
+    await assert.rejects(
+      run('write_file', { path: 'web-a/.env', content: 'x' }),
+      (e) => e instanceof ToolError && /安全考虑/.test(e.message)
+    );
+
+    // node_modules
+    await assert.rejects(
+      run('write_file', { path: 'web-a/node_modules/lib/x.ts', content: 'x' }),
+      (e) => e instanceof ToolError && /node_modules/i.test(e.message)
+    );
+
+    // .git
+    await assert.rejects(
+      run('write_file', { path: 'web-a/.git/config', content: 'x' }),
+      (e) => e instanceof ToolError && /\.git/i.test(e.message)
+    );
+
+    // package-lock.json
+    await assert.rejects(
+      run('write_file', { path: 'web-a/package-lock.json', content: 'x' }),
+      (e) => e instanceof ToolError && /package-lock/.test(e.message)
+    );
+
+    // 超出工作区 - specific reason
+    await assert.rejects(
+      run('write_file', { path: '../outside.ts', content: 'x' }),
+      (e) => e instanceof ToolError && /路径超出工作区/.test(e.message)
+    );
+
+    // 符号链接到外面
+    await assert.rejects(
+      run('write_file', { path: 'escape/secret.txt', content: 'x' }),
+      (e) => e instanceof ToolError && /超出工作区/.test(e.message)
+    );
+
+    // 父目录不存在
+    await assert.rejects(
+      run('write_file', { path: 'web-a/src/nonexistent-parent/new.ts', content: 'x' }),
+      (e) => e instanceof ToolError && /父目录不存在/.test(e.message)
+    );
+  });
+
+  it('write_file 成功写入', async () => {
+    const result = await run('write_file', {
+      path: 'web-a/src/new.ts',
+      content: 'export const X = 1;\n'
+    });
+    assert.match(result, /已写入.*（1 行）/);
+    const content = readFileSync(join(root, 'web-a/src/new.ts'), 'utf8');
+    assert.equal(content, 'export const X = 1;\n');
+  });
+
+  it('run_checks 调用注入的检查', async () => {
+    const result = await run('run_checks', {});
+    assert.equal(result, 'checks passed');
   });
 });

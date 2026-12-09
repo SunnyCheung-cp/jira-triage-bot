@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat, lstat } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { ToolSpec } from '../llm/types.js';
@@ -17,6 +17,38 @@ export interface Tool {
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'out', 'coverage', '.turbo', '.cache', 'test-results']);
 /** 不允许读的文件：环境变量、私钥、证书 */
 const SECRET_FILE = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)(\.pub)?|\.npmrc|\.netrc)$/i;
+/** 检查配置、会被 git hook / 检查 / 部署执行的文件：模型不能改，否则可以关掉检查或在本机 / CI 执行代码 */
+const PROTECTED_FILE = /^(eslint\.config\..*|\.eslintrc.*|tsconfig.*\.json|package\.json|lint-staged\.config\..*|\.lintstagedrc.*|netlify\.toml)$/i;
+/** git hook、CI / 部署配置所在目录（CI 带密钥上下文，会在 push 后直接执行） */
+const PROTECTED_DIRS = new Set(['.husky', '.circleci', '.github']);
+const FORBIDDEN_DIRS = new Set(['.git', 'node_modules']);
+const LOCK_FILE = /^(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/i;
+
+/**
+ * 写入 / 提交共用的路径规则（纯函数，只看路径文本，不区分大小写）。
+ * relPath 相对仓库或工作区根目录；返回拒绝原因，允许时返回 undefined。
+ * resolveForWrite 对 lexical 路径和 realpath 各查一次；pipeline 在「提交」前对每个改动文件再查一次。
+ */
+export function isProtectedPath(relPath: string): string | undefined {
+  const segments = relPath.split(/[\\/]+/).filter((seg) => seg && seg !== '.');
+  for (const seg of segments) {
+    if (FORBIDDEN_DIRS.has(seg.toLowerCase())) return `路径不能包含 ${seg}`;
+    // 以 - 开头的名字会被 eslint 等命令当成参数
+    if (seg.startsWith('-')) return `路径段不能以 - 开头：${seg}`;
+  }
+  const name = segments.at(-1) ?? '';
+  if (PROTECTED_FILE.test(name)) return `不允许修改检查 / 构建 / 部署配置 ${name}`;
+  const dir = segments.find((seg) => PROTECTED_DIRS.has(seg.toLowerCase()));
+  if (dir) return `不允许修改 ${dir} 下的 git hook / CI 配置：${name}`;
+  if (SECRET_FILE.test(name)) return `出于安全考虑不能写入 ${name}`;
+  if (LOCK_FILE.test(name)) return `不允许修改锁文件 ${name}`;
+  return undefined;
+}
+
+const guard = (relPath: string) => {
+  const reason = isProtectedPath(relPath);
+  if (reason) throw new ToolError(reason);
+};
 const MAX_OUTPUT_CHARS = 24_000;
 const MAX_READ_LINES = 400;
 
@@ -60,6 +92,91 @@ export class Workspace {
 
   async rel(abs: string): Promise<string> {
     return relative(await this.realRoot(), abs) || '.';
+  }
+
+  /** 写文件前的路径检查：父目录必须存在且在 root 内；拒绝 .git/node_modules/锁文件/secret/符号链接 */
+  async resolveForWrite(p: string | undefined): Promise<string> {
+    const root = await this.realRoot();
+    const abs = resolve(root, p && p !== '.' ? p : '');
+
+    // 首先检查路径是否在工作区内（lexical check，防止绝对路径逃逸）
+    if (!abs.startsWith(root + sep) && abs !== root) {
+      throw new ToolError(`路径超出工作区：${p}`);
+    }
+
+    // 路径规则（lexical）：.git / node_modules / 以 - 开头的段 / 受保护配置 / 密钥 / 锁文件
+    const name = basename(abs);
+    guard(relative(root, abs));
+
+    // 检查父目录的 realpath（先检查它指向哪里）
+    const parent = resolve(abs, '..');
+    let parentReal: string;
+    try {
+      parentReal = await realpath(parent);
+    } catch {
+      throw new ToolError(`父目录不存在`);
+    }
+
+    // 检查父目录是否在工作区内
+    if (parentReal !== root && !parentReal.startsWith(root + sep)) {
+      throw new ToolError(`路径超出工作区：${p}`);
+    }
+
+    // 检查父目录本身是否是符号链接（在确认它指向工作区内之后）
+    let parentStat;
+    try {
+      parentStat = await lstat(parent);
+    } catch {
+      throw new ToolError(`父目录不存在`);
+    }
+
+    if (parentStat.isSymbolicLink()) {
+      throw new ToolError(`不允许写入符号链接`);
+    }
+
+    // 父目录的真实路径 + 文件名再查一次（防止符号链接目录绕过）
+    guard(join(relative(root, parentReal), name));
+
+    // 检查最终文件：拒绝符号链接（包括悬空符号链接）
+    let fileStat;
+    try {
+      fileStat = await lstat(abs);
+    } catch (err) {
+      const e = err as { code?: string };
+      if (e.code === 'ENOENT') {
+        // 文件不存在，这是允许的（即将创建）
+        return abs;
+      }
+      throw err;
+    }
+
+    // 如果是符号链接，拒绝
+    if (fileStat.isSymbolicLink()) {
+      throw new ToolError(`不允许写入符号链接`);
+    }
+
+    // 如果是目录，拒绝
+    if (fileStat.isDirectory()) {
+      throw new ToolError(`目标是目录，不能写入`);
+    }
+
+    // 文件存在且不是符号链接，检查其 realpath
+    let fileReal: string;
+    try {
+      fileReal = await realpath(abs);
+    } catch (err) {
+      const e = err as { code?: string };
+      throw new ToolError(`路径解析失败：${p}`);
+    }
+
+    if (fileReal !== root && !fileReal.startsWith(root + sep)) {
+      throw new ToolError(`路径超出工作区：${p}`);
+    }
+
+    // 真实路径再查一次（防止通过符号链接指向禁止文件）
+    guard(relative(root, fileReal));
+
+    return abs;
   }
 }
 

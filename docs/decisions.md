@@ -119,3 +119,20 @@
 
 **代价：** Jira Token 需要写评论和改状态的权限；评论显示为你本人发的。
 
+---
+
+## 11. 自动修复：门槛、worktree、按仓库配置基础分支
+
+**日期：** 2026-12-08 · 取代 #9 里"点了「修复」才改代码"的部分
+
+**背景：** 很多任务分析完就很清楚（工作量 S、风险低、只动一个仓库），每次都要手动点「修复」、再自己建分支、跑检查、开 PR、回 Jira，重复劳动多。
+
+**决定：**
+- **门槛**（`src/fix/gate.ts`，全部满足才自动修）：建议是 fix、根因置信度高、工作量 S、风险低、只涉及一个仓库且在检查表里、主仓库本地当前分支等于基础分支、没有 running / pr_opened / failed 的修复记录、`AUTO_FIX=true`。`AUTO_FIX` 默认 `false`：满足其余条件时卡片只提示"符合自动修复条件（AUTO_FIX 未开启）"，仍可手动点「修复」。不满足时卡片按钮上方写出原因。
+- **worktree**：在 `<DATA_DIR>/worktrees/<KEY>/<repo>` 从基础分支建 `fix/<KEY>-<slug>`，主仓库的当前分支和未提交改动都不动。PR 开好后删掉 worktree；失败时保留，重修会先清理机器人自己建的 worktree 和本地分支。
+- **基础分支**按仓库配置：`FIX_BASE_<仓库名大写，- 换成 _>`（例如 `FIX_BASE_PATHFINDER_WEB=release/new-years-sale`），没配用 `origin/HEAD` 指向的分支，再不行用 `main`。
+- **模型的权限**：只有只读工具 + `edit_file` / `write_file` / `run_checks`，写操作拒绝锁文件、`.env*` 和密钥、`node_modules`、`.git`、ESLint / tsconfig / package.json / lint-staged 配置、`.husky/`、CI / 部署配置（`.circleci/`、`.github/`、`netlify.toml`：CI 带密钥上下文，push 后直接执行）和以 `-` 开头的路径段（防止被 ESLint 当成参数；ESLint 的文件参数也一律写成 `./<path>`）。规则只在 `isProtectedPath()` 定义一次，写入时查 lexical 和真实路径，「提交」前再对每个改动文件查一遍，命中就不提交。模型不能 push、不能跑 git 写命令或 `gh`、不能改 Jira。
+- **机器人代码**负责：跑 typecheck（和基线比，只看新增错误）+ 改动文件的 ESLint，不过就让模型重试一次；通过后 commit（`fix: <subject> [<KEY>]`，不带 Co-Authored-By）、只 push 本次新建的 `fix/<KEY>-*` 分支、`gh pr create`；然后在 Jira 发一条带 PR 链接的英文评论，状态类别是 new 时改到 In Progress。
+- 修复任务和轮询 / 分析共用 watcher 的串行队列，同一时间只跑一个 Agent。进程重启时还在 running 的记录改成 failed（"进程重启，上次修复中断"），保留清理需要的字段。
+
+**代价：** 需要本机 `gh` 已登录、对仓库有 push 权限；自动修复用 Opus，单次最多 40 轮 / 300 万输入 token（可调）。
