@@ -852,11 +852,17 @@ if (assistant) {
 }
 
 // ---- 频道：别人 @ 你 → 私信草稿；别人 @ 机器人 → 线程里回答 ----
+/** 已经回答过的 @ 机器人消息（channel:ts），挡住 Slack 重发的同一事件 */
+const answeredMentions = new Set<string>();
 if (assistant) {
   onOwnerMentioned(async (m) => {
     const id = threadKey(m.channel, m.ts);
     // 同一个事件重发 / 重启后重放：不重复发卡片
     if (store.get().slackDrafts?.[id]) return;
+    // 先占位再 await，防止同时到达的重复事件都越过上面的检查
+    store.update((s) => {
+      (s.slackDrafts ??= {})[id] = { id, channel: m.channel, channelName: '', threadTs: m.threadTs, from: m.user, original: '', understanding: '', text: '' };
+    });
     const [from, info, link, history] = await Promise.all([
       displayName(m.user),
       channelInfo(m.channel),
@@ -865,7 +871,6 @@ if (assistant) {
     ]);
     const text = stripMentions(m.text);
     const draft: SlackDraft = { id, channel: m.channel, channelName: info.name, threadTs: m.threadTs, from, original: text, understanding: '', text: '', ...(link ? { permalink: link } : {}) };
-    // 先占位，防止并发的重复事件
     store.update((s) => {
       (s.slackDrafts ??= {})[id] = draft;
     });
@@ -886,7 +891,13 @@ if (assistant) {
       }
     }
     // AI 出错或预算用完也要让你知道有人 @ 你：照样发卡片
-    const card = await postSlackDraft(draft);
+    const card = await postSlackDraft(draft).catch((err: unknown) => {
+      // 卡片没发出去：撤掉占位，Slack 重发这个事件时还能再试
+      store.update((s) => {
+        delete s.slackDrafts?.[id];
+      });
+      throw err;
+    });
     store.update((s) => {
       (s.slackDrafts ??= {})[id] = { ...draft, card };
       const ids = Object.keys(s.slackDrafts);
@@ -906,11 +917,22 @@ if (assistant) {
 
   onBotMentioned(async (m) => {
     const key = threadKey(m.channel, m.threadTs);
+    const mention = threadKey(m.channel, m.ts);
+    // 同一个事件重发：只回答一次
+    if (answeredMentions.has(mention)) return;
+    answeredMentions.add(mention);
+    if (answeredMentions.size > 500) answeredMentions.delete(answeredMentions.values().next().value!);
+    const info = await channelInfo(m.channel);
+    // 和别的公司共享的频道（Slack Connect）不回答，也不占当天的次数
+    if (info.extShared) {
+      logger.info({ channel: m.channel }, '共享频道（或查不到频道信息），不回答');
+      return;
+    }
     const today = shanghaiDate(new Date());
     const st = store.get();
     const daily = st.colleagueDaily?.date === today ? st.colleagueDaily.count : 0;
     if (answersInThread(st, m.channel, m.threadTs) >= MAX_BOT_ANSWERS_PER_THREAD || daily >= MAX_COLLEAGUE_ANSWERS_PER_DAY) return;
-    // 先记数再 await：并发的两个 @ 不会都越过上限
+    // 检查和记数之间没有 await：并发的两个 @ 不会都越过上限
     store.update((s) => {
       (s.botAnswers ??= {})[key] = (s.botAnswers[key] ?? 0) + 1;
       s.colleagueDaily = { date: today, count: daily + 1 };
@@ -918,9 +940,6 @@ if (assistant) {
       const weekAgo = Date.now() / 1000 - 7 * 24 * 3600;
       for (const k of Object.keys(s.botAnswers)) if (Number(k.split(':')[1]) < weekAgo) delete s.botAnswers[k];
     });
-    const info = await channelInfo(m.channel);
-    // 和别的公司共享的频道（Slack Connect）不回答
-    if (info.extShared) return;
     if (budget.blockedReason()) {
       await postInChannelThread(m.channel, m.threadTs, '我现在没法查，请直接问 Sunny。');
       return;

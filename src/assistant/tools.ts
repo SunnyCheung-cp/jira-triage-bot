@@ -126,8 +126,15 @@ export function colleagueTools(d: AssistantToolDeps & { project: string }): Tool
         if (projects.some((p) => p !== d.project) || /\bkey\s*(=|in)/i.test(jql) && !new RegExp(`${d.project}-\\d+`).test(jql)) {
           throw new ToolError(`只能查 ${d.project} 项目`);
         }
+        // 括号不配对就能跳出下面的 AND (...)，例如 `x) OR (issuekey = OPS-1`
+        if (!parensBalanced(jql)) throw new ToolError('JQL 的括号不配对');
         const body = jql.replace(/\border\s+by\b[\s\S]*$/i, '').trim();
-        return search.run({ ...input, jql: `project = ${d.project}${body ? ` AND (${body})` : ''} ORDER BY updated DESC` });
+        if (!d.jira) throw new ToolError('Jira 未启用');
+        const limit = Math.min(30, Math.max(1, typeof input.limit === 'number' ? Math.floor(input.limit) : 20));
+        const issues = await d.jira.search(`project = ${d.project}${body ? ` AND (${body})` : ''} ORDER BY updated DESC`, limit);
+        // 再按任务号兜底：查询怎么写都只返回本项目的任务
+        const mine = issues.filter((i) => sameProject(i.key)).slice(0, limit);
+        return mine.length ? mine.map(issueLine).join('\n') : '（没有结果）';
       },
     },
     {
@@ -135,9 +142,28 @@ export function colleagueTools(d: AssistantToolDeps & { project: string }): Tool
       async run(input) {
         const key = str(input.key, 'key');
         if (!sameProject(key)) throw new ToolError(`只能查 ${d.project} 的任务`);
-        return issue.run(input);
+        const text = await issue.run(input);
+        // 移出本项目的任务，旧任务号会被 Jira 跳转到新项目
+        if (!sameProject(text.split(' ', 1)[0]!)) throw new ToolError(`只能查 ${d.project} 的任务`);
+        return text;
       },
     },
     only('release_board'),
   ];
+}
+
+/** 引号外的括号是否配对，且从不提前闭合 */
+export function parensBalanced(jql: string): boolean {
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < jql.length; i++) {
+    const c = jql[i]!;
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = '';
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === '(') depth++;
+    else if (c === ')' && --depth < 0) return false;
+  }
+  return depth === 0 && !quote;
 }

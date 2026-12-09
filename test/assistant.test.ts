@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createAssistant } from '../src/assistant/assistant.js';
+import { colleagueTools } from '../src/assistant/tools.js';
 import { JiraClient } from '../src/jira/client.js';
 import { Store } from '../src/store.js';
 import { ALICE, FakeJira } from './fakeJira.js';
@@ -110,5 +111,47 @@ describe('createAssistant', () => {
     const r = await t.assistant.ask({ question: 'q', history: [], issueKeys: [] });
     assert.deepEqual(r.actions, []);
     assert.match(JSON.stringify(t.llm.requests[1]!.messages.at(-1)), /格式有误/);
+  });
+});
+
+describe('colleagueTools 只能看到 B2C', () => {
+  const issue = (key: string) => ({ key, fields: { summary: `${key} title`, updated: 'u', status: { name: 'Open' } } });
+  function tools(opts: { found?: string[]; getKey?: string } = {}) {
+    const sent: string[] = [];
+    const jira = {
+      search: async (jql: string) => { sent.push(jql); return (opts.found ?? []).map(issue); },
+      getIssue: async (key: string) => issue(opts.getKey ?? key),
+      issueUrl: (k: string) => `https://j/browse/${k}`,
+    };
+    const store = new Store(join(mkdtempSync(join(tmpdir(), 'ct-')), 'state.json'));
+    const list = colleagueTools({ jira: jira as never, store, boardText: async () => '', project: 'B2C' });
+    const run = (name: string, input: Record<string, unknown>) => list.find((t) => t.spec.name === name)!.run(input);
+    return { run, sent };
+  }
+
+  for (const jql of ['status = Done) OR (issuekey = OPS-1', 'x) OR (key = B2C-1 OR key = OPS-1', 'a = "b" ) OR (text ~ salary', '(a = 1', ') OR (']) {
+    it(`括号不配对的 JQL 被拒绝：${jql}`, async () => {
+      const t = tools();
+      await assert.rejects(t.run('jira_search', { jql }), /括号/);
+      assert.equal(t.sent.length, 0);
+    });
+  }
+
+  it('引号里的括号不算', async () => {
+    const t = tools({ found: ['B2C-1'] });
+    await t.run('jira_search', { jql: 'summary ~ "a ) b"' });
+    assert.equal(t.sent[0], 'project = B2C AND (summary ~ "a ) b") ORDER BY updated DESC');
+  });
+
+  it('Jira 返回了别的项目的任务也不给模型看', async () => {
+    const t = tools({ found: ['B2C-1', 'OPS-1', 'B2CX-2'] });
+    const out = await t.run('jira_search', { jql: 'assignee = currentUser()' });
+    assert.match(out, /B2C-1/);
+    assert.doesNotMatch(out, /OPS-1|B2CX-2/);
+  });
+
+  it('任务号是 B2C 但 Jira 跳转到别的项目：拒绝', async () => {
+    const t = tools({ getKey: 'OPS-9' });
+    await assert.rejects(t.run('jira_issue', { key: 'B2C-5' }), /只能查 B2C/);
   });
 });
