@@ -16,7 +16,12 @@ export interface FollowupDeps {
   onClosed(key: string, url: string): Promise<void>;
   onStaging(key: string, deploys: { repo: string; tag: string }[]): Promise<void>;
   onStagingFailed(key: string, tag: string): Promise<void>;
+  /** 这个 PR 自动处理的轮数到上限了，新意见交给你 */
+  onRoundCap(key: string, url: string, items: Feedback[]): Promise<void>;
 }
+
+/** 每个 PR 最多自动处理几轮意见（防止和 review 机器人来回 push） */
+export const MAX_FOLLOWUP_ROUNDS = 3;
 
 const empty = (): FixFollowup => ({ seen: [], checks: [], merged: {}, closed: [] });
 
@@ -53,8 +58,16 @@ export function createFollowup(d: FollowupDeps): { check(): Promise<void> } {
       }
       const fresh = feedbackItems(v, await inlineComments(d.gh, url, d.workspaceDir)).filter((i) => !f.seen.includes(i.id));
       if (fresh.length) {
-        patch(key, (x) => void x.seen.push(...fresh.map((i) => i.id)));
-        await d.onFeedback(key, { url, repo: pr.repo, branch: v.headRefName || branch }, fresh);
+        const rounds = f.rounds?.[url] ?? 0;
+        patch(key, (x) => {
+          x.seen.push(...fresh.map((i) => i.id));
+          if (rounds < MAX_FOLLOWUP_ROUNDS) (x.rounds ??= {})[url] = rounds + 1;
+        });
+        if (rounds < MAX_FOLLOWUP_ROUNDS) await d.onFeedback(key, { url, repo: pr.repo, branch: v.headRefName || branch }, fresh);
+        else if (!f.capNotified?.includes(url)) {
+          patch(key, (x) => void (x.capNotified ??= []).push(url));
+          await d.onRoundCap(key, url, fresh);
+        }
       }
       const failed = failedChecks(v).filter((n) => !f.checks.includes(n));
       if (failed.length) {
@@ -83,8 +96,9 @@ export function createFollowup(d: FollowupDeps): { check(): Promise<void> } {
       if (dep.state !== 'success') return;
       deploys.push({ repo: pr.repo, tag: dep.tag });
     }
-    patch(key, (x) => void (x.stgDoneAt = new Date().toISOString()));
+    // 做完才记下：评论 / 改状态失败时下次跟进再试（onStaging 自己保证不重复发评论）
     await d.onStaging(key, deploys);
+    patch(key, (x) => void (x.stgDoneAt = new Date().toISOString()));
   }
 
   return {

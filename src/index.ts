@@ -82,7 +82,7 @@ import type { Usage } from './llm/types.js';
 import type { Decision } from './types.js';
 import { createAnalyzer } from './triage/analyze.js';
 import { createFollowupFixer } from './followup/agent.js';
-import { createFollowup, stagingComment } from './followup/followup.js';
+import { createFollowup, MAX_FOLLOWUP_ROUNDS, stagingComment } from './followup/followup.js';
 import { STAGING_TAG_PREFIX } from './fix/repos.js';
 
 const dataDir = resolve(config.DATA_DIR);
@@ -237,7 +237,12 @@ function startDigest(): void {
       store.update((s) => {
         (s.autopilot ??= {}).lastWeeklyAt = new Date().toISOString();
       });
-      void sendWeekly(true).catch((err: unknown) => logger.error({ err }, '发送周复盘失败'));
+      void sendWeekly(true).catch((err: unknown) => {
+        logger.error({ err }, '发送周复盘失败，下一分钟重试');
+        store.update((s) => {
+          (s.autopilot ??= {}).lastWeeklyAt = lastWeekly;
+        });
+      });
     }
   };
   tick();
@@ -496,7 +501,14 @@ onLearnProposal(async (id, accept) => {
   if (!p) return '这张建议卡已经过期了';
   if (p.doneAt) return '这张卡已经处理过了';
   const list = p.rules.map((r) => `• ${r}`).join('\n');
-  if (accept) await writeFile(SKILL_FILE, appendLearnedRules(await readFile(SKILL_FILE, 'utf8').catch(() => ''), p.rules));
+  if (accept) {
+    // 只有文件不存在才从空白开始；其它读错误要报出来，不能用空内容把 skill 整个覆盖掉
+    const current = await readFile(SKILL_FILE, 'utf8').catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return '';
+      throw err;
+    });
+    await writeFile(SKILL_FILE, appendLearnedRules(current, p.rules));
+  }
   store.update((s) => {
     const x = s.learn?.proposals?.[id];
     if (x) x.doneAt = new Date().toISOString();
@@ -523,12 +535,22 @@ onCommand(/^(?:learn|学习)$/i, '`学习` 从你改过的草稿里总结写法�
 /** 助手建单只建在这个项目里 */
 const TICKET_PROJECT = 'B2C';
 
+/** 正在建的单（两次很快的点击只建一次） */
+const creatingTickets = new Set<string>();
+
 onCreateTicket(async (id) => {
   const d = store.get().ticketDrafts?.[id];
   if (!d) return '这张建单卡已经过期了';
   if (d.createdKey) return `已经建过了：<${jira?.issueUrl(d.createdKey)}|${d.createdKey}>`;
   if (!jira) return 'Jira 未启用';
-  const key = await jira.createIssue({ project: TICKET_PROJECT, issueType: d.issueType, summary: d.summary, description: textToAdf(d.description), ...(d.parent ? { parent: d.parent } : {}) });
+  if (creatingTickets.has(id)) return '⏳ 正在建，请稍等';
+  creatingTickets.add(id);
+  let key: string;
+  try {
+    key = await createTicket(d);
+  } finally {
+    creatingTickets.delete(id);
+  }
   store.update((s) => {
     if (s.ticketDrafts?.[id]) s.ticketDrafts[id]!.createdKey = key;
   });
@@ -541,6 +563,10 @@ onCreateTicket(async (id) => {
   }
   return `✅ 已建 <${url}|${key}> ${d.summary}`;
 });
+
+const createTicket = (d: TicketDraft) =>
+  jira!.createIssue({ project: TICKET_PROJECT, issueType: d.issueType, summary: d.summary, description: textToAdf(d.description), ...(d.parent ? { parent: d.parent } : {}) });
+
 
 /** 修复相关的进度发在这个任务卡片的线程里；没有卡片就发一条新消息 */
 async function sayFix(key: string, text: string): Promise<void> {
@@ -593,7 +619,8 @@ const followup =
             return;
           }
           await sayFix(key, `${r.changed ? `✅ 已按意见修改并 push（${r.sha}）` : '💬 只回答，没改代码'}，PR 上的回复：\n${quoteLines(r.reply)}`);
-          log(key, issueTitle(key), r.changed ? 'fix' : 'reply', r.changed ? `按 PR 意见改了代码（${r.sha}）` : '回答了 PR 上的问题', pr.url);
+          // 记成知会：周复盘里的「开 PR / 自动回复」只算 Jira 上的
+          log(key, issueTitle(key), 'fyi', r.changed ? `按 PR 意见改了代码（${r.sha}）` : '回答了 PR 上的问题', pr.url);
         },
         async onChecksFailed(key, url, names) {
           await sayFix(key, `⚠️ PR 检查失败：${names.join('、')} ${url}`);
@@ -611,23 +638,46 @@ const followup =
           await sayFix(key, `⚠️ ${tag} 部署失败（CircleCI），修好重新打 tag 后我再通知 QA`);
           log(key, issueTitle(key), 'failed', `${tag} 部署失败`);
         },
+        async onRoundCap(key, url, items) {
+          await sayFix(key, `✋ PR 已经自动处理了 ${MAX_FOLLOWUP_ROUNDS} 轮意见，新的 ${items.length} 条（${[...new Set(items.map((i) => i.by))].join('、')}）交给你 ${url}`);
+          log(key, issueTitle(key), 'ask', `PR 意见超过 ${MAX_FOLLOWUP_ROUNDS} 轮，等你处理`, url);
+        },
         async onStaging(key, deploys) {
           const title = issueTitle(key);
-          const text = stagingComment(deploys, store.get().issues[key]?.fix?.qaNotes);
           const tags = deploys.map((d) => d.tag).join('、');
-          if (autopilotOn() && key.startsWith('B2C-')) {
-            const { commentUrl } = await replyFlow.autoSend(key, text);
+          const followupOf = () => store.get().issues[key]?.fix?.followup;
+          try {
+            // 已经过了 STG（比如机器人停着的时候 QA 已经验完）：不再让 QA 验证，只告诉你
             const status = (await jira!.getIssue(key)).fields.status?.name ?? '';
+            if (isFixedStage(status) && !followupOf()?.stgCommentUrl) {
+              await sayFix(key, `🚀 已上 STG（${tags}），Jira 已经是 ${status}，没再通知 QA`);
+              log(key, title, 'fyi', `已上 STG（${tags}），Jira 已是 ${status}`);
+              return;
+            }
+            if (!(autopilotOn() && key.startsWith('B2C-'))) {
+              // 自动驾驶暂停 / 不是 B2C：起草好，你点发送
+              const ref = store.get().issues[key]?.slack ?? (await sendText(`🚀 *${key}* 已上 STG（${tags}）`));
+              await replyFlow.createDraft(key, stagingComment(deploys, store.get().issues[key]?.fix?.qaNotes), replyUiAt(ref.channel, ref.ts));
+              log(key, title, 'ask', `已上 STG（${tags}），通知 QA 的评论等你发`);
+              return;
+            }
+            // 评论只发一次：改状态失败重试时跳过
+            let commentUrl = followupOf()?.stgCommentUrl;
+            if (!commentUrl) {
+              ({ commentUrl } = await replyFlow.autoSend(key, stagingComment(deploys, store.get().issues[key]?.fix?.qaNotes)));
+              store.update((s) => {
+                const f = s.issues[key]?.fix?.followup;
+                if (f) f.stgCommentUrl = commentUrl;
+              });
+            }
             const moved = isFixedStage(status) ? 'already' : await jira!.transitionTo(key, 'In STG');
             const note = moved === 'moved' ? '，状态改为 In STG' : moved === 'unavailable' ? '（工作流里没有到 In STG 的转换，状态没改）' : '';
             await sayFix(key, `🚀 已上 STG（${tags}），在 Jira 通知了 QA${note} <${commentUrl}|查看评论>`);
             log(key, title, 'reply', `已上 STG（${tags}），通知 QA 验证${note}`, commentUrl);
-            return;
+          } catch (err) {
+            await sayFix(key, `⚠️ 已上 STG（${tags}），但通知 QA 没做成：${String(err).slice(0, 200)}。下次跟进会再试`).catch(() => undefined);
+            throw err;
           }
-          // 自动驾驶暂停 / 不是 B2C：起草好，你点发送
-          const ref = store.get().issues[key]?.slack ?? (await sendText(`🚀 *${key}* 已上 STG（${tags}）`));
-          await replyFlow.createDraft(key, text, replyUiAt(ref.channel, ref.ts));
-          log(key, title, 'ask', `已上 STG（${tags}），通知 QA 的评论等你发`);
         },
       })
     : undefined;

@@ -585,7 +585,7 @@ describe('重修的分支名', () => {
 describe('archiveFix', () => {
   it('打回后旧修复归档，可以重修；修复中的不动', async () => {
     const { archiveFix } = await import('../src/fix/pipeline.js');
-    const done = { status: 'pr_opened' as const, repos: ['pathfinder-web'], branch: 'fix/B2C-1-x', prUrls: ['p'], at: 'a' };
+    const done = { status: 'pr_opened' as const, repos: ['pathfinder-web'], branch: 'fix/B2C-1-x', prUrls: ['p'], at: 'a', followup: { seen: [], checks: [], merged: { p: 'abc1234' }, closed: [] } };
     const r = archiveFix({ updated: 'u', summary: 's', fix: done, sweptUpdated: 'u' });
     assert.equal(r.fix, undefined);
     assert.equal(r.sweptUpdated, undefined);
@@ -593,5 +593,11 @@ describe('archiveFix', () => {
     const running = { updated: 'u', summary: 's', fix: { ...done, status: 'running' as const } };
     assert.deepEqual(archiveFix(running), running);
     assert.deepEqual(archiveFix({ updated: 'u', summary: 's' }), { updated: 'u', summary: 's' });
+    const failed = { updated: 'u', summary: 's', fix: { status: 'failed' as const, repos: ['pathfinder-web'], createdRepos: ['pathfinder-web'], at: 'a', error: 'x' } };
+    assert.deepEqual(archiveFix(failed), failed, '失败的修复留着：重修时要靠它清理 worktree');
+    const open = { updated: 'u', summary: 's', fix: { ...done, prUrls: ['p', 'q'] } };
+    assert.deepEqual(archiveFix(open), open, '还有没合并的 PR：不归档');
+    const allDone = { ...open, fix: { ...open.fix, followup: { ...open.fix.followup, closed: ['q'] } } };
+    assert.equal(archiveFix(allDone).fix, undefined, 'PR 都合并或关掉了：归档');
   });
 });

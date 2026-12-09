@@ -94,7 +94,21 @@ export async function addWorktree(
 ): Promise<void> {
   // 只建新分支 + 新目录；不动主仓库的 HEAD / 当前分支
   await git(exec, repoDir, ['worktree', 'add', '-b', branch, wtDir, `origin/${base}`]);
+  linkNodeModules(repoDir, wtDir);
+}
 
+/** 不建本地分支的 worktree（detached HEAD 在 origin/<ref>）：主仓库里同名的本地分支完全不碰 */
+export async function addDetachedWorktree(exec: Exec, repoDir: string, wtDir: string, ref: string): Promise<void> {
+  await git(exec, repoDir, ['worktree', 'add', '--detach', wtDir, `origin/${ref}`]);
+  linkNodeModules(repoDir, wtDir);
+}
+
+/** 把 HEAD 推到远端分支（不 force，只能快进） */
+export async function pushHeadTo(exec: Exec, wtDir: string, branch: string): Promise<void> {
+  await git(exec, wtDir, ['push', 'origin', `HEAD:refs/heads/${branch}`]);
+}
+
+function linkNodeModules(repoDir: string, wtDir: string): void {
   // 创建 node_modules 目录
   const wtNodeModules = join(wtDir, 'node_modules');
   mkdirSync(wtNodeModules, { recursive: true });

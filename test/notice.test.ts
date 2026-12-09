@@ -107,6 +107,8 @@ describe('isBounce（QA 打回）', () => {
     assert.equal(isBounce([st('Backlog', 'In Progress')]), false);
     assert.equal(isBounce([c({ kind: 'field', field: 'priority', from: 'In STG', to: 'Backlog' })]), false, '只看状态');
     assert.equal(isBounce([c({})]), false);
+    assert.equal(isBounce([st('In STG', 'Done')]), false, '不在流程里的状态（Done / Won\'t Do）不算打回');
+    assert.equal(isBounce([st('In STG', "Won't Do")]), false);
   });
 
   it('打回的任务不管是谁的都自动分析', () => {

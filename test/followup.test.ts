@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Exec } from '../src/fix/exec.js';
-import { feedbackItems, failedChecks, parsePrUrl, prView, stagingDeploy, type PrView } from '../src/followup/gh.js';
+import { feedbackItems, failedChecks, parsePrUrl, prView, stagingDeploy, type InlineComment, type PrView } from '../src/followup/gh.js';
 
 /** 按参数前缀返回固定输出的假 gh；记下每次调用 */
 function fakeGh(routes: [string, unknown][]): { gh: Exec; calls: string[][] } {
@@ -56,15 +56,19 @@ describe('feedbackItems', () => {
       comments: [
         { id: 'C1', author: { login: 'coderabbitai[bot]' }, body: 'auto review' },
         { id: 'C2', author: { login: 'vishal' }, body: 'Why this change?' },
+        { id: 'C3', author: { login: 'app/netlify', is_bot: true }, body: 'Deploy preview ready' },
+        { id: 'C4', author: { login: 'copilot-pull-request-reviewer' , is_bot: true }, body: 'Copilot review' },
+        { id: 'C5', author: { login: 'random' }, authorAssociation: 'NONE', body: 'please add my feature' },
       ],
     });
-    const inline = [
+    const inline: InlineComment[] = [
       { id: 9, user: { login: 'dora', type: 'User' }, body: 'off by one', path: 'src/a.ts', line: 3 },
       { id: 10, user: { login: 'sunny', type: 'User' }, body: 'mine', path: 'src/a.ts', line: 4 },
       { id: 11, user: { login: 'ci', type: 'Bot' }, body: 'bot', path: 'src/a.ts', line: 5 },
     ];
+    inline.push({ id: 12, user: { login: 'outsider', type: 'User' }, author_association: 'CONTRIBUTOR', body: 'drive-by', path: 'src/a.ts', line: 6 });
     const items = feedbackItems(v, inline);
-    assert.deepEqual(items.map((i) => i.id), ['review:R1', 'comment:C2', 'inline:9']);
+    assert.deepEqual(items.map((i) => i.id), ['review:R1', 'comment:C2', 'inline:9'], '机器人和仓库外的人不算');
     assert.deepEqual(items[2], { id: 'inline:9', by: 'dora', body: 'off by one', where: 'src/a.ts:3' });
   });
 });
@@ -84,11 +88,11 @@ describe('failedChecks', () => {
 });
 
 describe('stagingDeploy', () => {
-  const tags = [{ name: 'staging-ct-v2026-12-08' }, { name: 'staging-ct-v2026-12-10' }, { name: 'prod-ct-v2026-12-11' }, { name: 'staging-ct-v2026-12-09b' }];
+  const refs = ['refs/tags/staging-ct-v2026-12-08', 'refs/tags/staging-ct-v2026-12-10', 'refs/tags/staging-ct-v2026-12-09b'].join('\n');
 
-  it('最新的 staging tag 包含合并提交且部署成功', async () => {
+  it('按前缀列出全部 staging tag，取最新的；包含合并提交且部署成功', async () => {
     const { gh, calls } = fakeGh([
-      ['api repos/o/r/tags', tags],
+      ['api --paginate repos/o/r/git/matching-refs/tags/staging-ct-v', refs],
       ['api repos/o/r/compare/abc1234...staging-ct-v2026-12-10', { status: 'ahead' }],
       ['api repos/o/r/commits/staging-ct-v2026-12-10/status', { state: 'success' }],
     ]);
@@ -98,7 +102,7 @@ describe('stagingDeploy', () => {
 
   it('合并提交和 tag 是同一个提交也算', async () => {
     const { gh } = fakeGh([
-      ['api repos/o/r/tags', tags],
+      ['api --paginate repos/o/r/git/matching-refs', refs],
       ['api repos/o/r/compare', { status: 'identical' }],
       ['api repos/o/r/commits', { state: 'pending' }],
     ]);
@@ -107,9 +111,14 @@ describe('stagingDeploy', () => {
 
   it('最新的 tag 还不包含：没有部署', async () => {
     const { gh } = fakeGh([
-      ['api repos/o/r/tags', tags],
+      ['api --paginate repos/o/r/git/matching-refs', refs],
       ['api repos/o/r/compare', { status: 'behind' }],
     ]);
+    assert.equal(await stagingDeploy(gh, 'o/r', 'abc1234', 'staging-ct-v', '/ws'), undefined);
+  });
+
+  it('还没有任何 staging tag', async () => {
+    const { gh } = fakeGh([['api --paginate repos/o/r/git/matching-refs', '']]);
     assert.equal(await stagingDeploy(gh, 'o/r', 'abc1234', 'staging-ct-v', '/ws'), undefined);
   });
 
@@ -122,7 +131,7 @@ describe('stagingDeploy', () => {
 
 describe('createFollowup', () => {
   const URL = 'https://github.com/o/pathfinder-web/pull/7';
-  async function setup(routes: [string, unknown][], fixExtra: Record<string, unknown> = {}) {
+  async function setup(routes: [string, unknown][], fixExtra: Record<string, unknown> = {}, hooks: Record<string, unknown> = {}) {
     const { mkdtempSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
@@ -145,6 +154,8 @@ describe('createFollowup', () => {
       onClosed: async (key) => void events.push(`closed ${key}`),
       onStaging: async (key, deploys) => void events.push(`stg ${key} ${deploys.map((d) => d.tag).join(',')}`),
       onStagingFailed: async (key, tag) => void events.push(`stgfail ${key} ${tag}`),
+      onRoundCap: async (key, url, items) => void events.push(`cap ${key} ${items.length}`),
+      ...hooks,
     });
     return { store, fu, events, calls };
   }
@@ -157,6 +168,43 @@ describe('createFollowup', () => {
     await t.fu.check();
     await t.fu.check();
     assert.deepEqual(t.events, ['feedback B2C-1 pathfinder-web fix/B2C-1-x review:R1']);
+  });
+
+  it('每个 PR 最多自动处理 3 轮意见，之后交给你（只通知一次）', async () => {
+    let n = 0;
+    const t = await setup([
+      ['pr view', { toJSON: () => view({ comments: Array.from({ length: ++n }, (_, i) => ({ id: `C${i}`, author: { login: 'dora' }, body: `round ${i}` })) }) }],
+      ['api repos/o/pathfinder-web/pulls/7/comments', []],
+    ]);
+    for (let i = 0; i < 5; i++) await t.fu.check();
+    assert.deepEqual(t.events, [
+      'feedback B2C-1 pathfinder-web fix/B2C-1-x comment:C0',
+      'feedback B2C-1 pathfinder-web fix/B2C-1-x comment:C1',
+      'feedback B2C-1 pathfinder-web fix/B2C-1-x comment:C2',
+      'cap B2C-1 1',
+    ]);
+  });
+
+  it('STG 动作失败：不算做完，下次再试', async () => {
+    let fail = true;
+    const t = await setup(
+      [
+        ['api --paginate repos/o/pathfinder-web/git/matching-refs/tags/staging-ct-v', 'refs/tags/staging-ct-v2026-12-10'],
+        ['api repos/o/pathfinder-web/compare', { status: 'ahead' }],
+        ['api repos/o/pathfinder-web/commits', { state: 'success' }],
+      ],
+      { followup: { seen: [], checks: [], merged: { [URL]: 'abc1234' }, closed: [] } },
+      {
+        onStaging: async () => {
+          if (fail) throw new Error('jira 500');
+        },
+      },
+    );
+    await t.fu.check();
+    assert.equal(t.store.get().issues['B2C-1']?.fix?.followup?.stgDoneAt, undefined);
+    fail = false;
+    await t.fu.check();
+    assert.ok(t.store.get().issues['B2C-1']?.fix?.followup?.stgDoneAt);
   });
 
   it('检查失败只通知一次', async () => {
@@ -173,7 +221,7 @@ describe('createFollowup', () => {
     let state = 'pending';
     const t = await setup([
       ['pr view', view({ state: 'MERGED', mergeCommit: { oid: 'abc1234' } })],
-      ['api repos/o/pathfinder-web/tags', [{ name: 'staging-ct-v2026-12-10' }]],
+      ['api --paginate repos/o/pathfinder-web/git/matching-refs/tags/staging-ct-v', 'refs/tags/staging-ct-v2026-12-10'],
       ['api repos/o/pathfinder-web/compare', { status: 'ahead' }],
       ['api repos/o/pathfinder-web/commits', { get state() { return state; } }],
     ]);
@@ -189,7 +237,7 @@ describe('createFollowup', () => {
 
   it('部署失败通知一次，之后换了新 tag 再判断', async () => {
     const t = await setup([
-      ['api repos/o/pathfinder-web/tags', [{ name: 'staging-ct-v2026-12-10' }]],
+      ['api --paginate repos/o/pathfinder-web/git/matching-refs/tags/staging-ct-v', 'refs/tags/staging-ct-v2026-12-10'],
       ['api repos/o/pathfinder-web/compare', { status: 'ahead' }],
       ['api repos/o/pathfinder-web/commits', { state: 'failure' }],
     ], { followup: { seen: [], checks: [], merged: { [URL]: 'abc1234' }, closed: [] } });

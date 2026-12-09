@@ -89,6 +89,22 @@ describe('createFollowupFixer', () => {
     assert.equal((await sh(t.repo, 'branch', '--show-current')).trim(), 'main', '主仓库不切分支');
   });
 
+  it('不碰主仓库里同名的本地分支（你在上面没 push 的提交还在）', async () => {
+    const t = await setup([
+      [use('edit_file', { path: `${REPO}/src/a.ts`, old: 'export const a = 2;', new: 'export const a = 3;' })],
+      [use('submit_followup', { changed: true, reply: 'Done.', commit_subject: 'use 3 for a' })],
+    ]);
+    await sh(t.repo, 'checkout', '-b', BRANCH, `origin/${BRANCH}`);
+    writeFileSync(join(t.repo, 'mine.txt'), 'local work\n');
+    await sh(t.repo, 'add', 'mine.txt');
+    await sh(t.repo, 'commit', '-m', 'my local tweak');
+    await sh(t.repo, 'checkout', 'main');
+    const r = await t.fixer.respond(t.job);
+    assert.ok(!('error' in r), JSON.stringify(r));
+    assert.equal((await sh(t.repo, 'log', '-1', '--format=%s', BRANCH)).trim(), 'my local tweak');
+    assert.equal((await t.remoteLog())[0], 'fix: use 3 for a [B2C-1]');
+  });
+
   it('只回答问题：不提交、不 push，只发评论', async () => {
     const t = await setup([[use('submit_followup', { changed: false, reply: 'It is needed because X.' })]]);
     const r = await t.fixer.respond(t.job);

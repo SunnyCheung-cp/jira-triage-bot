@@ -7,7 +7,7 @@ import { isProtectedPath, Workspace } from '../agent/tools.js';
 import { fixTools } from '../agent/writeTools.js';
 import { compareChecks, runLint, runTypecheck } from '../fix/checks.js';
 import type { Exec } from '../fix/exec.js';
-import { addWorktree, changedFiles, commitAll, fetchOrigin, pushBranch, removeWorktree } from '../fix/git.js';
+import { addDetachedWorktree, changedFiles, commitAll, fetchOrigin, pushHeadTo, removeWorktree } from '../fix/git.js';
 import { cleanSubject, fixSystemPrompt, stripAttribution } from '../fix/prompts.js';
 import type { LlmClient, ToolSpec, Usage } from '../llm/types.js';
 import type { TriageSummary } from '../types.js';
@@ -70,7 +70,8 @@ The worktree in ${j.pr.repo}/ is checked out on the PR branch. Read the relevant
 }
 
 /**
- * 按 PR 意见在 PR 分支上改代码（同修复的工具和安全规则）：检查通过才提交，push 到同一个 fix 分支（不 force），
+ * 按 PR 意见在 PR 分支上改代码（同修复的工具和安全规则）：detached worktree 里改，检查通过才提交，
+ * push 到同一个 fix 分支（HEAD:refs/heads/<分支>，不 force），
  * 再在 PR 上回一条说明。只回答不改时只发评论。
  */
 export function createFollowupFixer(o: FollowupFixerOptions): { respond(j: FollowupJob): Promise<FollowupResult> } {
@@ -84,15 +85,11 @@ export function createFollowupFixer(o: FollowupFixerOptions): { respond(j: Follo
       let step = '准备';
       try {
         await fetchOrigin(o.exec, repoDir);
-        // 上次跟进留下的 worktree / 本地分支先清掉（本地分支只是 origin 的副本）
-        if (existsSync(wt)) await removeWorktree(o.exec, repoDir, wt, j.pr.branch);
-        else {
-          const probe = await o.exec('git', ['-C', repoDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${j.pr.branch}`], { cwd: repoDir, timeoutMs: 60_000 });
-          if (probe.code === 0) await o.exec('git', ['-C', repoDir, 'branch', '-D', j.pr.branch], { cwd: repoDir, timeoutMs: 60_000 });
-        }
+        // 上次跟进留下的 worktree 先清掉；用 detached HEAD，不建也不删任何本地分支
+        if (existsSync(wt)) await removeWorktree(o.exec, repoDir, wt);
         mkdirSync(root, { recursive: true });
         step = '建 worktree';
-        await addWorktree(o.exec, repoDir, wt, j.pr.branch, j.pr.branch);
+        await addDetachedWorktree(o.exec, repoDir, wt, j.pr.branch);
 
         step = '基线检查';
         const baseline = await runTypecheck(o.exec, j.pr.repo, wt);
@@ -137,7 +134,7 @@ export function createFollowupFixer(o: FollowupFixerOptions): { respond(j: Follo
           if (bad.length) throw new Error(`改动里有受保护的路径（${bad.slice(0, 5).join(', ')}），拒绝提交`);
           sha = await commitAll(o.exec, wt, stripAttribution(`fix: ${cleanSubject(out.commit_subject ?? 'address review feedback')} [${j.key}]`));
           step = 'push';
-          await pushBranch(o.exec, wt, j.pr.branch);
+          await pushHeadTo(o.exec, wt, j.pr.branch);
         } else if ((await changedFiles(o.exec, wt)).length) {
           throw new Error('说没改代码，但 worktree 里有改动');
         }
@@ -146,7 +143,7 @@ export function createFollowupFixer(o: FollowupFixerOptions): { respond(j: Follo
         const body = stripAttribution(sha ? `${out.reply}\n\nUpdated in ${sha}.` : out.reply);
         const c = await o.gh('gh', ['pr', 'comment', j.pr.url, '--body', body], { cwd: wt, timeoutMs: GH_TIMEOUT_MS });
         if (c.code !== 0) throw new Error(`gh pr comment 失败：${(c.stderr || c.stdout).trim().slice(0, 300)}`);
-        await removeWorktree(o.exec, repoDir, wt, j.pr.branch).catch(() => undefined);
+        await removeWorktree(o.exec, repoDir, wt).catch(() => undefined);
         return { changed: !!sha, reply: out.reply, ...(sha ? { sha } : {}) };
       } catch (err) {
         return { error: `${step}：${errMsg(err)}（worktree ${existsSync(wt) ? `保留在 ${wt}` : '未建'}）` };

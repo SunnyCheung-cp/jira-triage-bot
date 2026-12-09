@@ -32,6 +32,11 @@ export interface FixFollowup {
   merged: Record<string, string>;
   /** 没合并就被关掉的 PR */
   closed: string[];
+  /** 每个 PR 自动处理过几轮意见；到上限后只通知你（capNotified） */
+  rounds?: Record<string, number>;
+  capNotified?: string[];
+  /** STG 评论已经发了（改状态失败重试时不重复发） */
+  stgCommentUrl?: string;
   /** 已经通知过部署失败的 staging tag */
   stgFailedTag?: string;
   /** STG 动作做完（之后不再跟进） */

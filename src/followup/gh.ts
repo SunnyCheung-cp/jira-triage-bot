@@ -4,13 +4,19 @@ import type { Exec } from '../fix/exec.js';
 
 const GH_TIMEOUT_MS = 60_000;
 
+/** gh pr view 里的作者：机器人是 `app/<name>` + is_bot（不带 [bot] 后缀） */
+export interface GhAuthor {
+  login: string;
+  is_bot?: boolean;
+}
+
 export interface PrView {
   state: 'OPEN' | 'MERGED' | 'CLOSED';
   headRefName: string;
   author?: { login: string };
   mergeCommit?: { oid: string } | null;
-  reviews: { id: string; author?: { login: string }; body: string; state: string }[];
-  comments: { id: string; author?: { login: string }; body: string }[];
+  reviews: { id: string; author?: GhAuthor; authorAssociation?: string; body: string; state: string }[];
+  comments: { id: string; author?: GhAuthor; authorAssociation?: string; body: string }[];
   /** check run（name / conclusion）和 commit status（context / state）混在一起 */
   statusCheckRollup: { name?: string; context?: string; conclusion?: string | null; state?: string }[];
 }
@@ -18,6 +24,7 @@ export interface PrView {
 export interface InlineComment {
   id: number;
   user?: { login: string; type?: string };
+  author_association?: string;
   body: string;
   path?: string;
   line?: number | null;
@@ -57,17 +64,25 @@ export function inlineComments(gh: Exec, url: string, cwd: string): Promise<Inli
   return ghJson<InlineComment[]>(gh, ['api', `repos/${pr.slug}/pulls/${pr.number}/comments?per_page=100`], cwd);
 }
 
-const isBot = (login?: string, type?: string) => type === 'Bot' || /\[bot\]$/i.test(login ?? '');
+const isBot = (login?: string, bot?: boolean) => !!bot || /\[bot\]$/i.test(login ?? '') || (login ?? '').startsWith('app/');
+/** 只听仓库里的人：外部评论者不能让机器人改代码（CI 会带着密钥构建） */
+const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const trusted = (association?: string) => !association || TRUSTED.has(association.toUpperCase());
 
-/** 别人（不是 PR 作者、不是机器人）留的、有内容的意见 */
+/** 仓库里的其他人（不是 PR 作者、不是机器人）留的、有内容的意见 */
 export function feedbackItems(v: PrView, inline: InlineComment[]): Feedback[] {
   const me = v.author?.login;
-  const other = (login?: string, type?: string) => !!login && login !== me && !isBot(login, type);
+  const other = (login: string | undefined, bot: boolean | undefined, association: string | undefined) =>
+    !!login && login !== me && !isBot(login, bot) && trusted(association);
   return [
-    ...v.reviews.filter((r) => r.body.trim() && other(r.author?.login)).map((r) => ({ id: `review:${r.id}`, by: r.author!.login, body: r.body })),
-    ...v.comments.filter((c) => c.body.trim() && other(c.author?.login)).map((c) => ({ id: `comment:${c.id}`, by: c.author!.login, body: c.body })),
+    ...v.reviews
+      .filter((r) => r.body.trim() && other(r.author?.login, r.author?.is_bot, r.authorAssociation))
+      .map((r) => ({ id: `review:${r.id}`, by: r.author!.login, body: r.body })),
+    ...v.comments
+      .filter((c) => c.body.trim() && other(c.author?.login, c.author?.is_bot, c.authorAssociation))
+      .map((c) => ({ id: `comment:${c.id}`, by: c.author!.login, body: c.body })),
     ...inline
-      .filter((c) => c.body.trim() && other(c.user?.login, c.user?.type))
+      .filter((c) => c.body.trim() && other(c.user?.login, c.user?.type === 'Bot', c.author_association))
       .map((c) => ({ id: `inline:${c.id}`, by: c.user!.login, body: c.body, ...(c.path ? { where: c.line ? `${c.path}:${c.line}` : c.path } : {}) })),
   ];
 }
@@ -92,9 +107,12 @@ export async function stagingDeploy(
   cwd: string,
 ): Promise<{ tag: string; state: string } | undefined> {
   if (!SHA_RE.test(sha)) throw new Error(`提交号格式不对：${sha}`);
-  const tags = await ghJson<{ name: string }[]>(gh, ['api', `repos/${slug}/tags?per_page=100`], cwd);
-  const latest = tags
-    .map((t) => t.name)
+  // matching-refs 按前缀列出全部 tag（--paginate 取完所有页），不依赖 tags 接口的排序
+  const r = await gh('gh', ['api', '--paginate', `repos/${slug}/git/matching-refs/tags/${prefix}`, '--jq', '.[].ref'], { cwd, timeoutMs: GH_TIMEOUT_MS });
+  if (r.code !== 0) throw new Error(`gh api matching-refs 失败：${(r.stderr || r.stdout).trim().slice(0, 300)}`);
+  const latest = r.stdout
+    .split('\n')
+    .map((l) => l.trim().replace(/^refs\/tags\//, ''))
     .filter((n) => n.startsWith(prefix))
     .sort()
     .at(-1);

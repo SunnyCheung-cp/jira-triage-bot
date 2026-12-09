@@ -19,6 +19,12 @@ function rank(status: string): number {
 
 const isDone = (i: JiraIssue) => i.fields.status?.statusCategory?.key === 'done';
 
+/** 工作流里 In STG 之前的已知状态（打回只认退到这些状态；Done / Won't Do 这类不在流程里的不算） */
+export function isBeforeStage(status: string): boolean {
+  const i = STATUS_ORDER.findIndex((s) => s.toLowerCase() === status.toLowerCase());
+  return i >= 0 && i < STG_INDEX;
+}
+
 /** 到了 In STG（或之后：QA PASSED / IN PROD / Closed）就说明已经修好上了测试环境 */
 export function isFixedStage(status: string): boolean {
   const i = STATUS_ORDER.findIndex((s) => s.toLowerCase() === status.toLowerCase());

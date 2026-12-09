@@ -95,10 +95,12 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   Follow the target workspace's `CLAUDE.md` (`/Users/cpuser/Desktop/office/project/career/CLAUDE.md`).
 - Bot code (not the model) commits, then pushes only the `fix/<KEY>-*` branch it created in this run —
   never an existing branch, no merge, no force push — and opens the PR with `gh`. The one exception is PR follow-up
-  (`followup/*`, `PR_FOLLOWUP`): for a PR the bot opened (`fix.status = pr_opened`), review feedback from someone other
-  than the PR author / a bot runs the follow-up agent (same tools and write rules as the fix agent) in a worktree of
-  that `fix/<KEY>-*` branch; checks must pass, then it pushes a new commit to that same branch (fast-forward only) and
-  answers on the PR with `gh pr comment`.
+  (`followup/*`, `PR_FOLLOWUP`): for a PR the bot opened (`fix.status = pr_opened`), review feedback from a repo
+  OWNER / MEMBER / COLLABORATOR other than the PR author (bots — `[bot]`, `app/*`, `is_bot` — never count) runs the
+  follow-up agent (same tools and write rules as the fix agent) in a **detached** worktree of `origin/fix/<KEY>-*`
+  (no local branch is created or deleted in the main checkout); checks must pass, then it pushes with
+  `HEAD:refs/heads/<that branch>` (fast-forward only) and answers on the PR with `gh pr comment`. At most
+  `MAX_FOLLOWUP_ROUNDS` rounds per PR, then new feedback goes to the owner.
 - Auto-fix needs the gate to pass (`fix/gate.ts`: recommendation fix, confidence 高, effort S, risk 低, one repo in
   `REPO_CHECKS`, local branch == base, assigned to me, no running / pr_opened / failed record). With the autopilot on
   (`AUTOPILOT=true`, default) the judge decides when to try a fix and the gate is the only switch; `AUTO_FIX` only
@@ -109,13 +111,14 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - The chat assistant (`assistant/*`) only gets read-only tools. Its proposed comments become reply drafts
   (`createDraft`, kind `custom`), proposed transitions and fixes become confirm buttons (fix → `queueManualFix`, same path as a decision-card fix); nothing writes Jira until
   the owner clicks. Changes default to light notices (`notify/notice.ts`); only `routeChange` → analyze runs the model.
-- QA bounce (`isBounce`: status moves from In STG or later back to an earlier status) always notifies at once, archives the
-  old fix into `fixHistory` (`archiveFix`) so the issue can be fixed again on a `fix/<KEY>-r<N>-*` branch, and tells the judge to prioritise it.
+- QA bounce (`isBounce`: status moves from In STG or later back to a known earlier workflow status — Done / Won't Do
+  don't count) always notifies at once, archives the old fix into `fixHistory` (`archiveFix`, only when all its PRs are
+  merged or closed) so the issue can be fixed again on a `fix/<KEY>-r<N>-*` branch, and tells the judge to prioritise it.
 - Jira writes: (1) the owner clicks 「发送到 Jira」 on a reply draft — one comment, plus a move to
   `In Progress` for fix-type replies; (2) a fix that opened a PR — one comment with the PR links, and a
   move to `In Progress` only when the status category is `new`; (3) autopilot replies that pass `decideAction`;
   (4) PR follow-up: once every PR of a fix is merged and the newest staging tag (`STAGING_TAG_PREFIX`) contains the merge
-  commit with CircleCI status `success`, one fixed-template comment (`stagingComment`) plus a move to `In STG` when the
+  commit with CircleCI status `success` and the issue is still before In STG, one fixed-template comment (`stagingComment`) plus a move to `In STG` when the
   status is earlier — only with the autopilot on and a B2C issue, otherwise it becomes a reply draft; (5) the owner clicks
   「🎫 建单」 on a ticket the assistant drafted (`create_issue` action — from the DM chat, or the owner @-ing the bot with
   「建单」 / "create ticket" in a channel, `isTicketRequest`): one issue in B2C, parent defaults to the watched release. Nothing else writes to Jira.

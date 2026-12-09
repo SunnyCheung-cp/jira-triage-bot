@@ -75,9 +75,13 @@ export function blockingBranches(existing: string[], history: { branch?: string 
   return existing.filter((b) => !old.has(b));
 }
 
-/** QA 打回：上一次修复归档（保留在 fixHistory），这样可以重修；正在修的不动 */
+/** QA 打回：上一次修复（PR 都已合并或关掉）归档到 fixHistory，这样可以重修 */
 export function archiveFix(rec: IssueRecord): IssueRecord {
-  if (!rec.fix || rec.fix.status === 'running') return rec;
+  // 只归档开过 PR 的；失败的记录留着，重修时靠它清理 worktree
+  if (rec.fix?.status !== 'pr_opened') return rec;
+  // PR 还开着（没合并也没关）：继续跟进它，不另开一个
+  const f = rec.fix.followup;
+  if ((rec.fix.prUrls ?? []).some((u) => !f?.merged[u] && !f?.closed.includes(u))) return rec;
   const { fix, sweptUpdated: _swept, ...rest } = rec;
   return { ...rest, fixHistory: [...(rec.fixHistory ?? []), fix] };
 }

@@ -1,13 +1,13 @@
 import type { IssueChange } from '../jira/changes.js';
 import type { IssueChangedEvent } from '../jira/watcher.js';
-import { isFixedStage } from '../release/board.js';
+import { isBeforeStage, isFixedStage } from '../release/board.js';
 import type { IssueRecord } from '../store.js';
 
 const COMMENT_MAX = 300;
 
-/** QA 打回：状态从 In STG（或之后）退回到之前 */
+/** QA 打回：状态从 In STG（或之后）退回到流程里更早的状态 */
 export function isBounce(changes: IssueChange[]): boolean {
-  return changes.some((c) => c.kind === 'field' && c.field === 'status' && !!c.from && !!c.to && isFixedStage(c.from) && !isFixedStage(c.to));
+  return changes.some((c) => c.kind === 'field' && c.field === 'status' && !!c.from && !!c.to && isFixedStage(c.from) && isBeforeStage(c.to));
 }
 
 /** 手动要求、新分配给我的、或者我的任务被 QA 打回才自动跑分析；其余变化只发轻提醒（按钮里可以再点分析） */
