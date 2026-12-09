@@ -1,3 +1,5 @@
+import 'dotenv/config';
+import { readFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
@@ -106,7 +108,13 @@ const replyFlow = createReplyFlow({
   store,
   jira,
   drafter: llm
-    ? createReplyDrafter({ llm, model: config.ANALYSIS_MODEL, onUsage: track('draft') })
+    ? createReplyDrafter({
+        llm,
+        model: config.ANALYSIS_MODEL,
+        onUsage: track('draft'),
+        // 和 Claude Code 共用的回复规范；每次生成都重新读，改了文件立即生效
+        skill: () => readFile(join(config.WORKSPACE_DIR, '.claude', 'skills', 'jira-reply', 'SKILL.md'), 'utf8'),
+      })
     : undefined,
 });
 

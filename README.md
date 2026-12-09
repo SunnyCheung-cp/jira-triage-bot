@@ -157,6 +157,10 @@ tail -f data/logs/bot.log
 - [ ] 故意让 Bedrock 报错（例如临时改错 `AWS_BEARER_TOKEN_BEDROCK`）→ 卡片线程里收到分析失败的原因
 - [ ] `MODEL_PRICES` 写成非法 JSON → 启动时给出可读的配置错误
 
+## 回复的写法（skill）
+
+「回复」草稿的语气和格式写在工作区的 `career/.claude/skills/jira-reply/SKILL.md`：第一人称、提到人用名字（不写 "the PM"）、结论直接说、不写假设性的后续。机器人每次生成草稿都会重新读这个文件，并带上任务最近的评论和作者；Claude Code 的 `/jira-comment` 也按它写。觉得哪里不对，直接改这个文件，不用改代码、不用重启。
+
 ## 监控 release 主任务
 
 每个 release 有一个主任务（例如 `B2C-4971`）。私信 `监控 B2C-4971` 后，它下面没关闭的子任务不管分配给谁都会被监控：

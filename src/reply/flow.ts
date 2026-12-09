@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { textToAdf } from '../jira/adf.js';
+import { adfToText, textToAdf } from '../jira/adf.js';
 import type { JiraClient } from '../jira/client.js';
 import type { ReplyDraftRecord, Store } from '../store.js';
 import { defaultReplyKind, type ReplyDrafter, type ReplyKind } from './draft.js';
@@ -63,6 +63,18 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
     }
     return d;
   };
+  /** 草稿里要按名字提到人：取任务最近的评论（拿不到就不带，不影响生成） */
+  const recentComments = async (key: string): Promise<{ author: string; text: string }[]> => {
+    if (!opts.jira) return [];
+    try {
+      const issue = await opts.jira.getIssue(key);
+      return (issue.fields.comment?.comments ?? [])
+        .slice(-10)
+        .map((c) => ({ author: c.author?.displayName ?? '?', text: adfToText(c.body) }));
+    } catch {
+      return [];
+    }
+  };
   /** 正在发评论的任务，防止同时点两次发出两条 */
   const sending = new Set<string>();
 
@@ -95,7 +107,8 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
       }
       const ref = await ui.post('✍️ 正在生成回复…');
       const report = triage.reportFile ? await readReport(triage.reportFile).catch(() => '') : '';
-      const text = await opts.drafter({ summary: triage, report, kind });
+      const comments = await recentComments(key);
+      const text = await opts.drafter({ summary: triage, report, kind, comments });
       const draft: ReplyDraftRecord = { kind, text, ...ref };
       const prev = record(key)?.replyDraft;
       store.update((s) => {
@@ -171,7 +184,7 @@ export function createReplyFlow(opts: ReplyFlowOptions): ReplyFlow {
         // 生成 fix 模版 + PR 链接
         if (!opts.drafter) throw new Error('AI 未启用');
         const report = triage.reportFile ? await readReport(triage.reportFile).catch(() => '') : '';
-        const template = await opts.drafter({ summary: triage, report, kind: 'fix' });
+        const template = await opts.drafter({ summary: triage, report, kind: 'fix', comments: await recentComments(key) });
         text = template + '\n\n' + prUrls.map((url) => `Pull request: ${url}`).join('\n');
       }
 

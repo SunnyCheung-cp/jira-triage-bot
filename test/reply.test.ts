@@ -45,7 +45,7 @@ describe('createReplyDrafter', () => {
     const llm = new ScriptedLlm([[use('submit_reply', { root_cause: 'A', after_fix: 'B', qa_suggestions: ['C1', 'C2'] })]]);
     const draft = createReplyDrafter({ llm, model: 'm' });
     const text = await draft({ summary: SUMMARY, report: 'REPORT-BODY', kind: 'fix' });
-    assert.equal(text, '## Root cause\nA\n\n## After the fix\nB\n\n## QA suggestions\n- C1\n- C2');
+    assert.equal(text, '## Root Cause\nA\n\n## Fix\nB\n\n## QA Notes\n- C1\n- C2');
     const req = llm.requests[0]!;
     assert.match(req.system, /English/);
     const prompt = JSON.stringify(req.messages[0]);
@@ -59,7 +59,23 @@ describe('createReplyDrafter', () => {
     let drafted = 0;
     const text = await createReplyDrafter({ llm, model: 'm', onUsage: (u) => (drafted += u.inputTokens) })({ summary: SUMMARY, report: '', kind: 'no_fix' });
     assert.equal(drafted, 1000);
-    assert.equal(text, "## Why this doesn't need a fix\nR");
+    assert.equal(text, 'R');
+  });
+
+  it('用 skill 里的规则和最近评论写草稿', async () => {
+    const llm = new ScriptedLlm([[use('submit_reply', { reason: 'R' })]]);
+    const draft = createReplyDrafter({ llm, model: 'm', skill: async () => '---\nname: jira-reply\n---\n# Jira reply\nRefer to people by name.' });
+    await draft({ summary: SUMMARY, report: '', kind: 'no_fix', comments: [{ author: 'Dora Lo', text: 'should be null after the promo' }] });
+    const req = llm.requests[0]!;
+    assert.match(req.system, /Refer to people by name\./);
+    assert.doesNotMatch(req.system, /name: jira-reply/, '去掉 frontmatter');
+    assert.match(JSON.stringify(req.messages[0]), /Dora Lo: should be null after the promo/);
+  });
+
+  it('没有 skill 文件时用内置规则', async () => {
+    const llm = new ScriptedLlm([[use('submit_reply', { reason: 'R' })]]);
+    await createReplyDrafter({ llm, model: 'm', skill: async () => undefined })({ summary: SUMMARY, report: '', kind: 'no_fix' });
+    assert.match(llm.requests[0]!.system, /First person/);
   });
 
   it('缺字段时报错', async () => {
@@ -114,6 +130,13 @@ describe('createReplyFlow', () => {
     await t.flow.start('B2C-1', t.ui);
     assert.equal(t.drafts.length, 0);
     assert.match(String(t.calls.find((c) => c[0] === 'say')?.[1]), /分析 B2C-1/);
+  });
+
+  it('生成草稿时带上任务最近的评论和作者', async () => {
+    const t = setup();
+    t.fake.comment('B2C-1', { accountId: 'dora-1', displayName: 'Dora Lo' }, 'should be null after the promo');
+    await t.flow.start('B2C-1', t.ui);
+    assert.deepEqual(t.drafts[0]?.comments, [{ author: 'Dora Lo', text: 'should be null after the promo' }]);
   });
 
   it('need_info 先让你选模版', async () => {

@@ -90,6 +90,8 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - Budget: every agent run reports usage through `onUsage`; `budget.record` prices it. When
   `blockedReason()` is set, don't start analyses or fixes (reply drafts are allowed). Checks (`tsc` /
   `eslint`) run with `CHECK_ENV_KEYS` only — never pass the bot's env to commands that execute repo code.
+- Jira reply wording lives in the shared skill `<WORKSPACE_DIR>/.claude/skills/jira-reply/SKILL.md` (also used by
+  Claude Code's `/jira-comment`). The drafter re-reads it on every draft; change tone rules there, not in code.
 - User-facing Slack text is Chinese; code, comments for APIs and commits are English-or-Chinese as
   already used in the file.
 - Commits: Conventional Commits, one-line subject, no `Co-Authored-By` / "Generated with" lines.
