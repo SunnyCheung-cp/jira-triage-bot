@@ -24,7 +24,8 @@ export const MEANINGFUL_FIELDS = new Set([
   'link',
 ]);
 
-export type ChangeKind = 'new_to_me' | 'comment' | 'field' | 'manual';
+/** sweep：「扫一遍」主动处理，没有新变化 */
+export type ChangeKind = 'new_to_me' | 'comment' | 'field' | 'manual' | 'sweep';
 
 export interface IssueChange {
   kind: ChangeKind;

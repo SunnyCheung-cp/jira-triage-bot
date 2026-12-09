@@ -28,7 +28,9 @@ import { createAssistant } from './assistant/assistant.js';
 import { createJudge } from './autopilot/judge.js';
 import { appendLog, decideAction, repliesToday, resolveOption, type JudgeOption, type JudgePlan } from './autopilot/policy.js';
 import { adfToText } from './jira/adf.js';
-import { createSummaryJob } from './autopilot/summary.js';
+import { createSummaryJob, renderSummary } from './autopilot/summary.js';
+import { sweepCandidates } from './autopilot/sweep.js';
+import { isDueAt, shanghaiDate } from './digest/schedule.js';
 import { fixConfirmBlocks, transitionConfirmBlocks } from './slack/blocks.js';
 import {
   type MessageRef,
@@ -193,6 +195,14 @@ function startDigest(): void {
   const tick = () => {
     void digest.maybeSend().catch((err: unknown) => logger.error({ err }, '发送每日汇总失败，下一分钟重试'));
     void summaryJob.maybeSend().catch((err: unknown) => logger.error({ err }, '发送自动驾驶总结失败，下一分钟重试'));
+    // 工作日 9:30 自动扫一遍当前 release
+    const ap = store.get().autopilot;
+    if (store.get().release && judge && isDueAt(new Date(), 9, ap?.lastSweepDate, 30)) {
+      store.update((s) => {
+        (s.autopilot ??= {}).lastSweepDate = shanghaiDate(new Date());
+      });
+      queueSweep('每日 9:30 扫一遍');
+    }
   };
   tick();
   digestTimer = setInterval(tick, 60_000);
@@ -479,6 +489,54 @@ async function autopilotHandle(e: IssueChangedEvent): Promise<void> {
   }
 }
 
+/**
+ * 扫一遍当前 release：分配给你、没关闭、还没处理过的子任务逐个交给自动驾驶（能修的修，要拿主意的问你），
+ * 完了发一份小结。放进 watcher 的串行队列，不和轮询、修复同时跑。
+ */
+function queueSweep(why: string): string {
+  const release = store.get().release;
+  if (!release) return '还没有监控 release。发 `监控 B2C-xxxx` 开始。';
+  if (!watcher || !jira || !judge) return '自动驾驶没启用（需要 Jira 和模型配置）';
+  const queued = watcher.enqueueJob('sweep', async () => {
+    const started = new Date().toISOString();
+    const children = await jira!.search(`parent = ${release.key}`, 500);
+    const picks = sweepCandidates(store.get(), children);
+    if (!picks.length) {
+      await sendText(`🧹 ${why}：${release.key} 下没有需要处理的子任务（你的、没关闭的都处理过了）`);
+      return;
+    }
+    await sendText(`🧹 ${why}：开始处理 ${release.key} 下 ${picks.length} 个你的子任务…`);
+    let done = 0;
+    for (const c of picks) {
+      if (budget.blockedReason()) break;
+      try {
+        const issue = await jira!.getIssue(c.key);
+        await autopilotHandle({
+          issue,
+          url: jira!.issueUrl(c.key),
+          changes: [{ kind: 'sweep', at: new Date().toISOString(), by: '机器人', detail: `扫一遍：${issue.fields.status?.name ?? '?'}，还没处理` }],
+          source: 'poll',
+        });
+        // 记下处理时的 updated（处理本身可能发了评论，取处理之后的值），没再变就不重复扫
+        const after = await jira!.getIssue(c.key).catch(() => issue);
+        patchIssue(store, after, { sweptUpdated: after.fields.updated });
+        done++;
+      } catch (err) {
+        logger.error({ err, key: c.key }, '扫一遍处理失败');
+        log(c.key, c.fields.summary, 'failed', `扫一遍没做成：${String(err).slice(0, 150)}`);
+      }
+    }
+    const left = picks.length - done;
+    const summary = renderSummary(store.get().autopilotLog ?? [], {
+      since: started,
+      label: `🧹 ${release.key} 扫一遍`,
+      issueUrl: (k) => jira!.issueUrl(k),
+    });
+    await sendText(left ? `${summary}\n\n💰 ${budget.blockedReason() ?? ''} 还有 ${left} 个没处理，明天继续` : summary);
+  });
+  return queued ? `🧹 已排队扫一遍 ${release.key}，处理完发小结` : '⏳ 已经在扫了';
+}
+
 /** 有效变化：自动驾驶开着就交给它；否则新分配给你的 / 手动要求的跑 AI 分析，其余只发轻提醒 */
 async function handleChange(e: IssueChangedEvent): Promise<void> {
   if (judge && e.source !== 'manual') return autopilotHandle(e);
@@ -694,6 +752,8 @@ const summaryJob = createSummaryJob({
   },
 });
 
+onCommand(/^(?:sweep|扫一遍)$/i, '`扫一遍` 主动处理当前 release 里你的、还没处理过的子任务', async () => queueSweep('你让我扫一遍'));
+
 onCommand(/^(?:summary|总结)$/i, '`总结` 立即发一次自动驾驶总结', async () => {
   await summaryJob.sendNow();
   return '';
@@ -861,6 +921,8 @@ function setupJira(): string {
     });
     const added = await watcher!.baselineRelease(key);
     await refreshBoard({ move: true });
+    // 新 release：先把你名下还没处理的子任务主动过一遍
+    if (judge) queueSweep(`开始监控 ${key}`);
     return [
       `👀 开始监控 <${jira.issueUrl(key)}|${key}> ${parent.fields.summary}`,
       `已记下 ${added} 个之前没跟踪的子任务，之后它们有新变化会提醒你（别人的任务只分析、不自动修）。看板在上面这条消息，私信 \`看板\` 可以把它挪到最底部。`,

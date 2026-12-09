@@ -30,6 +30,8 @@ export interface IssueRecord {
   notice?: { channel: string; ts: string; count: number; lines?: string[] };
   /** 有新动静、你还没处理（看板上的 🔔） */
   unread?: boolean;
+  /** 「扫一遍」处理过时这个任务的 updated；之后没变化就不再扫 */
+  sweptUpdated?: string;
   /** 自动驾驶问你的那张决策卡；doneAt 有值表示已经选过了 */
   pendingDecision?: import('./autopilot/policy.js').PendingDecision;
   /** 最近一次变化，看板上的"最新动态" */
@@ -97,7 +99,14 @@ export interface State {
   /** 私信「模型」切换的模型（优先于 .env 的 ANALYSIS_MODEL / FIX_MODEL） */
   models?: Partial<Record<import('./llm/models.js').ModelRole, string>>;
   /** 自动驾驶的设置 */
-  autopilot?: { paused?: boolean; realtime?: boolean; lastSummaryDate?: Partial<Record<'noon' | 'evening', string>>; lastSummaryAt?: string };
+  autopilot?: {
+    paused?: boolean;
+    realtime?: boolean;
+    lastSummaryDate?: Partial<Record<'noon' | 'evening', string>>;
+    lastSummaryAt?: string;
+    /** 上次自动「扫一遍」的日期（工作日 9:30 一次） */
+    lastSweepDate?: string;
+  };
   /** 自动驾驶做过的每件事（总结用），最多 500 条 */
   autopilotLog?: AutopilotLogEntry[];
   /** 范围外被 @ 时已经提醒过的评论 id（去重，最多 500 个） */
