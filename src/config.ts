@@ -56,6 +56,8 @@ const schema = z.object({
 
   // M4 自动修复：AUTO_FIX=true 时，满足门槛的任务分析完直接修；否则只能手动点「修复」
   AUTO_FIX: boolean(false),
+  /** 自动驾驶：每个变化先由 AI 判断，能回复 / 修复的直接做，要表态的问你（私信「暂停自动」可临时关） */
+  AUTOPILOT: boolean(true),
   /** 单次修复的上限：轮数、累计输入 token */
   FIX_MAX_TURNS: z.coerce.number().int().min(3).max(100).default(40),
   FIX_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(3_000_000),

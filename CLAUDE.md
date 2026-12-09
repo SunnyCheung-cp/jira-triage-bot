@@ -26,6 +26,7 @@ src/
 ├── jira/changes.ts   # pure: what counts as a meaningful change
 ├── notify/notice.ts  # routeChange (notice vs analyze), notice lines, thread continuation, latest activity
 ├── release/board.ts  # release board text grouped by workflow status
+├── autopilot/*.ts    # judge agent → decideAction policy → reply / fix / ask / fyi; action log; 12:00 / 18:00 summary
 ├── assistant/*.ts    # DM chat assistant: read-only Jira/local tools + submit_answer with proposed actions
 ├── jira/scope.ts     # effectiveScope: base JQL OR children of the watched release (`监控 KEY`)
 ├── jira/watcher.ts   # poll loop, baseline, catch-up, triggerIssue(), enqueueJob() (same serial queue)
@@ -90,6 +91,9 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - Auto-fix runs only when `AUTO_FIX=true` (default `false`) and the gate passes (`fix/gate.ts`:
   recommendation fix, confidence 高, effort S, risk 低, one repo in `REPO_CHECKS`, local branch == base,
   no running / pr_opened / failed record). Otherwise the card shows the reason and the 修复 button.
+- Autopilot (`autopilot/*`): the judge only gets read-only tools and returns a plan; `decideAction` (pure, tested)
+  decides what really runs. Never let the model's own `kind` bypass it — commitments, non-高 confidence, pause,
+  >2 auto replies/day/issue and non-B2C projects always become a decision card.
 - The chat assistant (`assistant/*`) only gets read-only tools. Its proposed comments become reply drafts
   (`createDraft`, kind `custom`) and proposed transitions become confirm buttons; nothing writes Jira until
   the owner clicks. Changes default to light notices (`notify/notice.ts`); only `routeChange` → analyze runs the model.

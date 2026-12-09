@@ -8,6 +8,10 @@ import {
   ACTION_IDS,
   changeNoticeBlocks,
   ASSISTANT_TRANSITION_ACTION,
+  AUTOPILOT_OPTION_ACTION,
+  decisionBlocks,
+  type DecisionCard,
+  type OptionValue,
   NOTICE_ANALYZE_ACTION,
   type TransitionValue,
   noticeBlocks,
@@ -97,6 +101,19 @@ export async function postInThread(ref: MessageRef, text: string): Promise<Messa
   const res = await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, unfurl_links: false });
   if (!res.ts) throw new Error('发送线程消息失败：没有返回 ts');
   return { channel: ref.channel, ts: res.ts };
+}
+
+/** 私信根部发一张自动驾驶决策卡 */
+export async function postDecision(card: DecisionCard): Promise<MessageRef> {
+  const channel = await ownerDm();
+  const res = await slackApp.client.chat.postMessage({
+    channel,
+    text: `❓ ${card.issueKey} ${card.plan.question ?? card.title}`.slice(0, 300),
+    blocks: decisionBlocks(card),
+    unfurl_links: false,
+  });
+  if (!res.ts) throw new Error('发送决策卡失败：没有返回 ts');
+  return { channel, ts: res.ts };
 }
 
 /** 在线程里发一条带按钮的消息（例如助手提议改状态的确认） */
@@ -465,6 +482,58 @@ slackApp.message(async ({ message, say }) => {
     logger.error({ err, text }, '对话助手出错');
     await slackApp.client.chat.postMessage({ channel, thread_ts: replyTs, text: `❌ 助手出错：${String(err).slice(0, 500)}` });
   }
+});
+
+export interface OptionContext {
+  issueKey: string;
+  /** 选项序号；-1 = 我自己处理 */
+  index: number;
+  /** 被点的决策卡（线程根） */
+  thread: MessageRef;
+  reply: (text: string) => Promise<void>;
+}
+let optionHandler: ((ctx: OptionContext) => Promise<string>) | undefined;
+/** 决策卡上的选项：返回要显示在卡片上的结果 */
+export function onAutopilotOption(fn: (ctx: OptionContext) => Promise<string>): void {
+  optionHandler = fn;
+}
+
+slackApp.action<BlockAction<ButtonAction>>({ action_id: new RegExp(`^${AUTOPILOT_OPTION_ACTION}_`) }, async ({ ack, body, action, client }) => {
+  await ack();
+  const ctx = await checkButton({ body, action, client }, 'autopilot');
+  if (!ctx) return;
+  const index = Number((JSON.parse(action.value ?? '{}') as OptionValue).index);
+  const label = action.text?.text ?? '';
+  // 先把按钮换成"你选了"，防止重复点击
+  await client.chat.update({
+    channel: ctx.channel,
+    ts: ctx.ts,
+    text: `${ctx.issueKey}：${label}`,
+    blocks: [
+      ...ctx.original.filter((b) => !(b.type === 'actions' && b.block_id === 'triage_decision')),
+      { type: 'context', elements: [{ type: 'mrkdwn', text: `⏳ 你选了「${label}」，处理中…` }] },
+    ],
+  });
+  const thread = { channel: ctx.channel, ts: ctx.threadTs };
+  const reply = async (text: string) => {
+    await client.chat.postMessage({ channel: ctx.channel, thread_ts: ctx.threadTs, text });
+  };
+  let result: string;
+  try {
+    result = optionHandler ? await optionHandler({ issueKey: ctx.issueKey, index, thread, reply }) : '自动驾驶未启用';
+  } catch (err) {
+    logger.error({ err, issueKey: ctx.issueKey }, '处理决策选项出错');
+    result = `❌ 出错了：${String(err).slice(0, 300)}`;
+  }
+  await client.chat.update({
+    channel: ctx.channel,
+    ts: ctx.ts,
+    text: `${ctx.issueKey}：${label}`,
+    blocks: [
+      ...ctx.original.filter((b) => !(b.type === 'actions' && b.block_id === 'triage_decision')),
+      { type: 'context', elements: [{ type: 'mrkdwn', text: `✅ 你选了「${label}」 · ${result}` }] },
+    ],
+  });
 });
 
 let transitionHandler: ((v: TransitionValue) => Promise<string>) | undefined;

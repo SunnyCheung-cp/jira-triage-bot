@@ -23,11 +23,15 @@ import { createReplyFlow, type ReplyUi } from './reply/flow.js';
 import type { NoticeView } from './slack/blocks.js';
 import { buildBoard } from './release/board.js';
 import { createAssistant } from './assistant/assistant.js';
+import { createJudge } from './autopilot/judge.js';
+import { appendLog, decideAction, repliesToday, type JudgeOption, type JudgePlan } from './autopilot/policy.js';
+import { createSummaryJob } from './autopilot/summary.js';
 import { transitionConfirmBlocks } from './slack/blocks.js';
 import {
   type MessageRef,
   onCommand,
   onAssistantTransition,
+  onAutopilotOption,
   onChat,
   onDecision,
   onNoticeAnalyze,
@@ -35,6 +39,7 @@ import {
   onReply,
   deleteMessage,
   postBlocksInThread,
+  postDecision,
   postInThread,
   postNotice,
   replyInThread,
@@ -45,7 +50,7 @@ import {
   updateNotice,
   updateText,
 } from './slack/app.js';
-import { patchIssue, recordUsage, Store, type UsageKind } from './store.js';
+import { patchIssue, recordUsage, Store, type AutopilotLogEntry, type UsageKind } from './store.js';
 import type { Usage } from './llm/types.js';
 import type { Decision } from './types.js';
 import { createAnalyzer } from './triage/analyze.js';
@@ -169,8 +174,10 @@ onCommand(/^(?:budget|预算)$/i, '`预算` 查看今天的 AI 花费', async ()
 let digestTimer: NodeJS.Timeout | undefined;
 
 function startDigest(): void {
-  const tick = () =>
+  const tick = () => {
     void digest.maybeSend().catch((err: unknown) => logger.error({ err }, '发送每日汇总失败，下一分钟重试'));
+    void summaryJob.maybeSend().catch((err: unknown) => logger.error({ err }, '发送自动驾驶总结失败，下一分钟重试'));
+  };
   tick();
   digestTimer = setInterval(tick, 60_000);
 }
@@ -285,8 +292,110 @@ async function sendNotice(e: IssueChangedEvent, opts: { buttons: boolean; extra?
   return root;
 }
 
-/** 有效变化：新分配给你的 / 手动要求的跑 AI 分析，其余只发轻提醒（提醒上可以再点「🧠 分析」） */
+// ---- 自动驾驶：每个变化先判断，能做的直接做，要表态的问你，定时总结 ----
+const judge = llm
+  ? createJudge({
+      llm,
+      model: config.ANALYSIS_MODEL,
+      jira,
+      store,
+      workspaceDir: config.WORKSPACE_DIR,
+      boardText: async () => (await boardText()) ?? '现在没有监控 release',
+      replySkill: () => readFile(join(config.WORKSPACE_DIR, '.claude', 'skills', 'jira-reply', 'SKILL.md'), 'utf8'),
+      onUsage: track('analysis'),
+    })
+  : undefined;
+
+const autopilotOn = () => config.AUTOPILOT && !store.get().autopilot?.paused;
+const issueTitle = (key: string) => store.get().issues[key]?.summary ?? key;
+const log = (key: string, title: string, kind: AutopilotLogEntry['kind'], text: string, url?: string) =>
+  appendLog(store, { at: new Date().toISOString(), key, title, kind, text, ...(url ? { url } : {}) });
+
+/** 规则不让自动做时，给决策卡补上默认选项 */
+function askOptions(plan: JudgePlan, wanted: JudgePlan['kind']): JudgeOption[] {
+  if (plan.options?.length) return plan.options;
+  if (wanted === 'reply' && plan.reply) return [{ label: '📤 发这条回复', action: 'reply', reply: plan.reply }, { label: '⏸ 暂缓', action: 'defer' }];
+  if (wanted === 'fix') return [{ label: '🛠 修复', action: 'fix' }, { label: '⏸ 暂缓', action: 'defer' }];
+  return [{ label: '⏸ 暂缓', action: 'defer' }];
+}
+
+async function askOwner(e: IssueChangedEvent, plan: JudgePlan, why?: string, wanted: JudgePlan['kind'] = plan.kind): Promise<void> {
+  const card = { ...plan, options: askOptions(plan, wanted) };
+  const ref = await postDecision({ issueKey: e.issue.key, title: e.issue.fields.summary, url: e.url, plan: card, ...(why ? { why } : {}) });
+  patchIssue(store, e.issue, { pendingDecision: { plan: card, ...ref }, slack: ref, unread: true });
+  log(e.issue.key, e.issue.fields.summary, 'ask', card.question ?? plan.summary);
+}
+
+/** 自动修复：分析 → 门槛 → 修；门槛不过就问你 */
+async function autopilotFix(e: IssueChangedEvent, plan: JudgePlan): Promise<void> {
+  if (!analyze || !fixer) return askOwner(e, plan, '修复功能没启用', 'fix');
+  const summary = await analyze(e);
+  const myAccountId = store.get().myAccountId ?? '';
+  const gate = await evaluateAutoFix({
+    assignedToMe: e.issue.fields.assignee?.accountId === myAccountId,
+    triage: summary,
+    autoFix: true,
+    fix: store.get().issues[e.issue.key]?.fix,
+    bases: fixBases,
+    workspaceDir: config.WORKSPACE_DIR,
+    exec: realExec,
+  });
+  const ref = await sendTriage(summary, undefined, gate.ok ? { autoFixing: true } : { note: gate.reason });
+  patchIssue(store, e.issue, {
+    triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) },
+    slack: ref,
+  });
+  if (!gate.ok) {
+    log(e.issue.key, e.issue.fields.summary, 'ask', `想修但不满足自动修复条件：${gate.reason}（卡片上可以点修复）`);
+    return;
+  }
+  await autoFix(e.issue.key);
+  const fix = store.get().issues[e.issue.key]?.fix;
+  if (fix?.status === 'pr_opened') log(e.issue.key, e.issue.fields.summary, 'fix', plan.summary, fix.prUrls?.[0]);
+  else log(e.issue.key, e.issue.fields.summary, 'failed', `修复没完成：${fix?.error ?? '见卡片线程'}`);
+}
+
+async function autopilotHandle(e: IssueChangedEvent): Promise<void> {
+  const key = e.issue.key;
+  const title = e.issue.fields.summary;
+  if (store.get().autopilot?.realtime) await sendNotice(e, { buttons: true });
+  const overBudget = budget.blockedReason();
+  if (overBudget) {
+    log(key, title, 'fyi', `${overBudget}，这次变化没处理：${e.changes.map((c) => c.detail).join('；').slice(0, 200)}`);
+    return;
+  }
+  let plan: JudgePlan;
+  try {
+    plan = await judge!(e);
+  } catch (err) {
+    logger.error({ err, key }, '自动驾驶判断失败');
+    log(key, title, 'failed', `判断失败：${String(err).slice(0, 150)}`);
+    // 判断失败也不能把变化吞掉：发一条轻提醒
+    if (!store.get().autopilot?.realtime) await sendNotice(e, { buttons: true });
+    return;
+  }
+  const activity = latestActivity(e.changes);
+  if (activity) patchIssue(store, e.issue, { lastActivity: activity });
+  const decided = decideAction(plan, {
+    enabled: autopilotOn(),
+    repliesToday: repliesToday(store.get(), key, new Date()),
+    project: key.split('-')[0] ?? '',
+  });
+  if (decided.action === 'reply') {
+    const { commentUrl } = await replyFlow.autoSend(key, plan.reply!);
+    log(key, title, 'reply', plan.summary, commentUrl);
+  } else if (decided.action === 'fix') {
+    await autopilotFix(e, plan);
+  } else if (decided.action === 'ask') {
+    await askOwner(e, plan, decided.why, plan.kind);
+  } else {
+    log(key, title, 'fyi', plan.summary);
+  }
+}
+
+/** 有效变化：自动驾驶开着就交给它；否则新分配给你的 / 手动要求的跑 AI 分析，其余只发轻提醒 */
 async function handleChange(e: IssueChangedEvent): Promise<void> {
+  if (judge && e.source !== 'manual') return autopilotHandle(e);
   const myAccountId = store.get().myAccountId ?? '';
   if (routeChange(e, myAccountId) === 'notice') {
     await sendNotice(e, { buttons: true });
@@ -417,6 +526,103 @@ onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
   await reply(queued ? `🛠 已排队修复 *${issueKey}*，进度会发在这个线程里` : `⏳ ${issueKey} 已在队列中`);
 });
 onReply(replyFlow);
+
+// 决策卡上的选项
+onAutopilotOption(async ({ issueKey, index, thread, reply }) => {
+  const rec = store.get().issues[issueKey];
+  const pending = rec?.pendingDecision;
+  if (!pending) return '这张卡片的信息找不到了';
+  if (pending.doneAt) return '已经选过了';
+  store.update((s) => {
+    if (s.issues[issueKey]?.pendingDecision) s.issues[issueKey]!.pendingDecision!.doneAt = new Date().toISOString();
+  });
+  const title = issueTitle(issueKey);
+  if (index < 0) {
+    log(issueKey, title, 'fyi', '你选择自己处理');
+    return '好的，交给你';
+  }
+  const opt = pending.plan.options?.[index];
+  if (!opt) return '选项不存在';
+  if (opt.action === 'reply') {
+    const text = opt.reply ?? pending.plan.reply;
+    if (!text) return '这个选项没有回复内容';
+    const { commentUrl } = await replyFlow.autoSend(issueKey, text);
+    log(issueKey, title, 'reply', `按你的选择回复：${opt.label}`, commentUrl);
+    return `已发到 Jira <${commentUrl}|查看评论>`;
+  }
+  if (opt.action === 'fix') {
+    if (!watcher || !analyze || !fixer || !jira) return '修复功能没启用';
+    const blocked = budget.blockedReason();
+    if (blocked) return blocked;
+    const ui = replyUiAt(thread.channel, thread.ts);
+    const queued = watcher.enqueueJob(issueKey, async () => {
+      fixThreads.set(issueKey, ui);
+      try {
+        const issue = await jira!.getIssue(issueKey);
+        const e: IssueChangedEvent = {
+          issue,
+          url: jira!.issueUrl(issueKey),
+          changes: [{ kind: 'manual', at: new Date().toISOString(), detail: '你在决策卡上选了修复' }],
+          source: 'manual',
+        };
+        const summary = await analyze!(e);
+        patchIssue(store, issue, { triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) }, slack: thread });
+        await fixer!.fix(issueKey, ui);
+        const fix = store.get().issues[issueKey]?.fix;
+        if (fix?.status === 'pr_opened') log(issueKey, title, 'fix', `按你的选择修复：${opt.label}`, fix.prUrls?.[0]);
+        else log(issueKey, title, 'failed', `修复没完成：${fix?.error ?? '见线程'}`);
+      } catch (err) {
+        await reply(`❌ 修复出错：${String(err).slice(0, 300)}`);
+      } finally {
+        fixThreads.delete(issueKey);
+      }
+    });
+    return queued ? '已排队修复，进度发在这条卡片的线程里' : '已在队列中';
+  }
+  if (opt.action === 'defer') {
+    recordDecision(issueKey, 'defer');
+    log(issueKey, title, 'fyi', '你选择暂缓');
+    return '已暂缓';
+  }
+  log(issueKey, title, 'fyi', `你选了：${opt.label}`);
+  return '好的';
+});
+
+const summaryJob = createSummaryJob({
+  store,
+  send: async (text) => {
+    await sendText(text);
+  },
+  issueUrl: (k) => jira?.issueUrl(k) ?? k,
+  isOpen: (k) => {
+    const p = store.get().issues[k]?.pendingDecision;
+    return Boolean(p && !p.doneAt);
+  },
+});
+
+onCommand(/^(?:summary|总结)$/i, '`总结` 立即发一次自动驾驶总结', async () => {
+  await summaryJob.sendNow();
+  return '';
+});
+onCommand(/^(?:pause|暂停自动)$/i, '`暂停自动` 只判断、不自动回复 / 修复（都改成问你）', async () => {
+  store.update((s) => {
+    (s.autopilot ??= {}).paused = true;
+  });
+  return '⏸ 已暂停自动处理：之后的回复和修复都会先问你。发 `恢复自动` 恢复。';
+});
+onCommand(/^(?:resume|恢复自动)$/i, '`恢复自动` 恢复自动回复 / 修复', async () => {
+  store.update((s) => {
+    (s.autopilot ??= {}).paused = false;
+  });
+  return '▶️ 已恢复自动处理。';
+});
+onCommand(/^(?:实时提醒|realtime)\s*(开|关|on|off)$/i, '`实时提醒 开|关` 每个变化是否也即时发轻提醒（默认关，进总结）', async (v) => {
+  const on = v === '开' || v.toLowerCase() === 'on';
+  store.update((s) => {
+    (s.autopilot ??= {}).realtime = on;
+  });
+  return on ? '🔔 已开启实时提醒' : '🔕 已关闭实时提醒，变化会进 12:00 / 18:00 总结';
+});
 
 // ---- 对话助手：私信里不是指令的话都交给它；只读，写 Jira 只能提议、你点确认 ----
 const readSkill = () => readFile(join(config.WORKSPACE_DIR, '.claude', 'skills', 'jira-reply', 'SKILL.md'), 'utf8');
@@ -611,7 +817,7 @@ async function main(): Promise<void> {
   const fixStatus = fixer ? `自动修复：${config.AUTO_FIX ? '开' : '关（可手动点修复）'}` : '修复未启用';
   const interruptedNote = interrupted.length ? `\n⚠️ 上次修复被重启中断：${interrupted.join('、')}（私信「分析 KEY」出新卡片后再点「修复」，会先清理上次留下的 worktree）` : '';
   await sendText(
-    `🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus} · ${fixStatus} · 每日汇总：工作日 10:00 · 每日预算：${config.DAILY_BUDGET_USD > 0 ? `$${config.DAILY_BUDGET_USD}` : '不限'}${interruptedNote}`,
+    `🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus} · ${fixStatus} · 自动驾驶：${judge ? (autopilotOn() ? '开' : '已暂停') : '未启用'}（12:00 / 18:00 总结）· 每日汇总：工作日 10:00 · 每日预算：${config.DAILY_BUDGET_USD > 0 ? `$${config.DAILY_BUDGET_USD}` : '不限'}${interruptedNote}`,
   );
   startDigest();
 }
