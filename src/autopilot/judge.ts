@@ -21,7 +21,7 @@ const planSchema = z
     summary: z.string().min(1),
     reply: z.string().optional(),
     question: z.string().optional(),
-    options: z.array(optionSchema).optional(),
+    options: z.array(optionSchema).max(4).optional(),
   })
   .refine((p) => p.kind !== 'ask' || (p.question?.trim() && (p.options?.length ?? 0) > 0), {
     message: 'kind=ask 时必须给 question 和至少一个 option',

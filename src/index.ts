@@ -24,7 +24,8 @@ import type { NoticeView } from './slack/blocks.js';
 import { buildBoard } from './release/board.js';
 import { createAssistant } from './assistant/assistant.js';
 import { createJudge } from './autopilot/judge.js';
-import { appendLog, decideAction, repliesToday, type JudgeOption, type JudgePlan } from './autopilot/policy.js';
+import { appendLog, decideAction, repliesToday, resolveOption, type JudgeOption, type JudgePlan } from './autopilot/policy.js';
+import { adfToText } from './jira/adf.js';
 import { createSummaryJob } from './autopilot/summary.js';
 import { transitionConfirmBlocks } from './slack/blocks.js';
 import {
@@ -321,6 +322,8 @@ function askOptions(plan: JudgePlan, wanted: JudgePlan['kind']): JudgeOption[] {
 
 async function askOwner(e: IssueChangedEvent, plan: JudgePlan, why?: string, wanted: JudgePlan['kind'] = plan.kind): Promise<void> {
   const card = { ...plan, options: askOptions(plan, wanted) };
+  const old = store.get().issues[e.issue.key]?.pendingDecision;
+  if (old && !old.doneAt) await updateText(old, `❓ ${e.issue.key}：这张卡已被新的卡片替换`).catch(() => undefined);
   const ref = await postDecision({ issueKey: e.issue.key, title: e.issue.fields.summary, url: e.url, plan: card, ...(why ? { why } : {}) });
   patchIssue(store, e.issue, { pendingDecision: { plan: card, ...ref }, slack: ref, unread: true });
   log(e.issue.key, e.issue.fields.summary, 'ask', card.question ?? plan.summary);
@@ -340,15 +343,11 @@ async function autopilotFix(e: IssueChangedEvent, plan: JudgePlan): Promise<void
     workspaceDir: config.WORKSPACE_DIR,
     exec: realExec,
   });
-  const ref = await sendTriage(summary, undefined, gate.ok ? { autoFixing: true } : { note: gate.reason });
-  patchIssue(store, e.issue, {
-    triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) },
-    slack: ref,
-  });
-  if (!gate.ok) {
-    log(e.issue.key, e.issue.fields.summary, 'ask', `想修但不满足自动修复条件：${gate.reason}（卡片上可以点修复）`);
-    return;
-  }
+  patchIssue(store, e.issue, { triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) } });
+  // 不满足自动修复门槛：问你要不要修（选了修复走手动流程，不受门槛限制）
+  if (!gate.ok) return askOwner(e, plan, `想修但不满足自动修复条件：${gate.reason}`, 'fix');
+  const ref = await sendTriage(summary, undefined, { autoFixing: true });
+  patchIssue(store, e.issue, { slack: ref });
   await autoFix(e.issue.key);
   const fix = store.get().issues[e.issue.key]?.fix;
   if (fix?.status === 'pr_opened') log(e.issue.key, e.issue.fields.summary, 'fix', plan.summary, fix.prUrls?.[0]);
@@ -376,20 +375,33 @@ async function autopilotHandle(e: IssueChangedEvent): Promise<void> {
   }
   const activity = latestActivity(e.changes);
   if (activity) patchIssue(store, e.issue, { lastActivity: activity });
+  const f = e.issue.fields;
+  const knownText = [f.summary, adfToText(f.description), ...(f.comment?.comments ?? []).map((c) => adfToText(c.body))].join('\n');
   const decided = decideAction(plan, {
     enabled: autopilotOn(),
     repliesToday: repliesToday(store.get(), key, new Date()),
     project: key.split('-')[0] ?? '',
+    otherComment: e.changes.some((c) => c.kind === 'comment'),
+    mine: f.assignee?.accountId === store.get().myAccountId,
+    mentionedMe: e.changes.some((c) => c.mentionsMe),
+    knownText,
   });
-  if (decided.action === 'reply') {
-    const { commentUrl } = await replyFlow.autoSend(key, plan.reply!);
-    log(key, title, 'reply', plan.summary, commentUrl);
-  } else if (decided.action === 'fix') {
-    await autopilotFix(e, plan);
-  } else if (decided.action === 'ask') {
-    await askOwner(e, plan, decided.why, plan.kind);
-  } else {
-    log(key, title, 'fyi', plan.summary);
+  // 判断之后的执行出错不能抛回轮询：否则这次变化下次会被重新判断，甚至重复发评论
+  try {
+    if (decided.action === 'reply') {
+      const { commentUrl } = await replyFlow.autoSend(key, plan.reply!);
+      log(key, title, 'reply', plan.summary, commentUrl);
+    } else if (decided.action === 'fix') {
+      await autopilotFix(e, plan);
+    } else if (decided.action === 'ask') {
+      await askOwner(e, plan, decided.why, plan.kind);
+    } else {
+      log(key, title, 'fyi', plan.summary);
+    }
+  } catch (err) {
+    logger.error({ err, key, action: decided.action }, '自动驾驶执行失败');
+    log(key, title, 'failed', `${decided.action} 没做成：${String(err).slice(0, 150)}`);
+    await sendNotice(e, { buttons: true, extra: `⚠️ 自动处理没做成（${decided.action}）：${String(err).slice(0, 200)}` }).catch(() => undefined);
   }
 }
 
@@ -529,24 +541,20 @@ onReply(replyFlow);
 
 // 决策卡上的选项
 onAutopilotOption(async ({ issueKey, index, thread, reply }) => {
-  const rec = store.get().issues[issueKey];
-  const pending = rec?.pendingDecision;
-  if (!pending) return '这张卡片的信息找不到了';
-  if (pending.doneAt) return '已经选过了';
+  const pending = store.get().issues[issueKey]?.pendingDecision;
+  const resolved = resolveOption(pending, thread.ts, index);
+  if (resolved.error) return resolved.error;
   store.update((s) => {
     if (s.issues[issueKey]?.pendingDecision) s.issues[issueKey]!.pendingDecision!.doneAt = new Date().toISOString();
   });
   const title = issueTitle(issueKey);
-  if (index < 0) {
+  if (resolved.self) {
     log(issueKey, title, 'fyi', '你选择自己处理');
     return '好的，交给你';
   }
-  const opt = pending.plan.options?.[index];
-  if (!opt) return '选项不存在';
+  const opt = resolved.option!;
   if (opt.action === 'reply') {
-    const text = opt.reply ?? pending.plan.reply;
-    if (!text) return '这个选项没有回复内容';
-    const { commentUrl } = await replyFlow.autoSend(issueKey, text);
+    const { commentUrl } = await replyFlow.autoSend(issueKey, opt.reply!);
     log(issueKey, title, 'reply', `按你的选择回复：${opt.label}`, commentUrl);
     return `已发到 Jira <${commentUrl}|查看评论>`;
   }
@@ -556,6 +564,9 @@ onAutopilotOption(async ({ issueKey, index, thread, reply }) => {
     if (blocked) return blocked;
     const ui = replyUiAt(thread.channel, thread.ts);
     const queued = watcher.enqueueJob(issueKey, async () => {
+      // 排队期间预算可能已经用完
+      const blockedNow = budget.blockedReason();
+      if (blockedNow) return reply(`💰 ${blockedNow}，这次修复没有开始。`);
       fixThreads.set(issueKey, ui);
       try {
         const issue = await jira!.getIssue(issueKey);
@@ -814,7 +825,9 @@ async function main(): Promise<void> {
   logger.info('Slack Socket Mode 已连接');
   const jiraStatus = setupJira();
   const llmStatus = analyze ? `AI 分析：${config.ANALYSIS_MODEL.replace(/^.*anthropic\./, '')}` : 'AI 分析未启用';
-  const fixStatus = fixer ? `自动修复：${config.AUTO_FIX ? '开' : '关（可手动点修复）'}` : '修复未启用';
+  const fixStatus = fixer
+    ? `修复：${judge && config.AUTOPILOT ? '自动驾驶判断后自动修' : config.AUTO_FIX ? '自动' : '手动点修复'}`
+    : '修复未启用';
   const interruptedNote = interrupted.length ? `\n⚠️ 上次修复被重启中断：${interrupted.join('、')}（私信「分析 KEY」出新卡片后再点「修复」，会先清理上次留下的 worktree）` : '';
   await sendText(
     `🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus} · ${fixStatus} · 自动驾驶：${judge ? (autopilotOn() ? '开' : '已暂停') : '未启用'}（12:00 / 18:00 总结）· 每日汇总：工作日 10:00 · 每日预算：${config.DAILY_BUDGET_USD > 0 ? `$${config.DAILY_BUDGET_USD}` : '不限'}${interruptedNote}`,

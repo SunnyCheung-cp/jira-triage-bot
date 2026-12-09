@@ -88,9 +88,10 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   Follow the target workspace's `CLAUDE.md` (`/Users/cpuser/Desktop/office/project/career/CLAUDE.md`).
 - Bot code (not the model) commits, then pushes only the `fix/<KEY>-*` branch it created in this run —
   never an existing branch, no merge, no force push — and opens the PR with `gh`.
-- Auto-fix runs only when `AUTO_FIX=true` (default `false`) and the gate passes (`fix/gate.ts`:
-  recommendation fix, confidence 高, effort S, risk 低, one repo in `REPO_CHECKS`, local branch == base,
-  no running / pr_opened / failed record). Otherwise the card shows the reason and the 修复 button.
+- Auto-fix needs the gate to pass (`fix/gate.ts`: recommendation fix, confidence 高, effort S, risk 低, one repo in
+  `REPO_CHECKS`, local branch == base, assigned to me, no running / pr_opened / failed record). With the autopilot on
+  (`AUTOPILOT=true`, default) the judge decides when to try a fix and the gate is the only switch; `AUTO_FIX` only
+  controls the legacy path (autopilot off / no judge). A failed gate becomes a decision card.
 - Autopilot (`autopilot/*`): the judge only gets read-only tools and returns a plan; `decideAction` (pure, tested)
   decides what really runs. Never let the model's own `kind` bypass it — commitments, non-高 confidence, pause,
   >2 auto replies/day/issue and non-B2C projects always become a decision card.

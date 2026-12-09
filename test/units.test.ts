@@ -290,6 +290,7 @@ describe('Slack blocks', () => {
     assert.match(text, /要答应周五吗？/);
     assert.match(text, /涉及表态/);
     assert.match(text, /Friday works/);
+    assert.match(text, /答应周五.*Friday works/, '每个回复选项都显示它要发的内容');
     const actions = blocks.find((b) => b.type === 'actions');
     assert.ok(actions && actions.type === 'actions');
     const values = actions.elements.map((e) => JSON.parse((e as { value: string }).value));

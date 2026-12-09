@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createJudge } from '../src/autopilot/judge.js';
 import { createSummaryJob, renderSummary } from '../src/autopilot/summary.js';
-import { appendLog, decideAction, repliesToday, type JudgePlan } from '../src/autopilot/policy.js';
+import { appendLog, decideAction, repliesToday, resolveOption, type JudgePlan } from '../src/autopilot/policy.js';
 import { JiraClient } from '../src/jira/client.js';
 import { ALICE, FakeJira } from './fakeJira.js';
 import { ScriptedLlm, use } from './scriptedLlm.js';
@@ -13,7 +13,7 @@ import { isDueAt } from '../src/digest/schedule.js';
 import { Store, type AutopilotLogEntry } from '../src/store.js';
 
 const plan = (x: Partial<JudgePlan>): JudgePlan => ({ kind: 'reply', confidence: '高', commitment: false, summary: 's', reply: 'r', ...x });
-const ctx = { enabled: true, repliesToday: 0, project: 'B2C' };
+const ctx = { enabled: true, repliesToday: 0, project: 'B2C', otherComment: true, mine: true, mentionedMe: false, knownText: '' };
 const sh = (iso: string) => new Date(`${iso}+08:00`);
 
 describe('decideAction', () => {
@@ -144,5 +144,34 @@ describe('autopilot summary', () => {
     assert.equal(await job.maybeSend(), true);
     assert.match(sent.at(-1)!, /18:00 总结/);
     assert.equal(await job.maybeSend(), false);
+  });
+});
+
+describe('decideAction 代码层的内容检查', () => {
+  const full = { ...ctx, otherComment: true, mine: true, mentionedMe: false, knownText: 'see https://ok.example/doc' };
+  it('只在别人评论时自动回复，别人的任务没 @ 你不替你发言', () => {
+    assert.equal(decideAction(plan({}), { ...full, otherComment: false }).action, 'ask');
+    assert.equal(decideAction(plan({}), { ...full, mine: false }).action, 'ask');
+    assert.equal(decideAction(plan({}), { ...full, mine: false, mentionedMe: true }).action, 'reply');
+  });
+  it('太长、带问题里没出现过的链接、带表态的字眼都转成问你', () => {
+    assert.equal(decideAction(plan({ reply: 'x'.repeat(1300) }), full).action, 'ask');
+    assert.match(decideAction(plan({ reply: 'see https://evil.example/x' }), full).why ?? '', /链接/);
+    assert.equal(decideAction(plan({ reply: 'see https://ok.example/doc' }), full).action, 'reply');
+    for (const r of ['It will be done by Friday.', 'I think we can close this one.', "Marking as won't fix.", 'Can you assign it to Marco?', 'ETA is next sprint.'])
+      assert.equal(decideAction(plan({ reply: r }), full).action, 'ask', r);
+    assert.equal(decideAction(plan({ reply: '@Alice this is expected, promotion_id is only sent in Stage 2 and 3.' }), full).action, 'reply');
+  });
+});
+
+describe('resolveOption', () => {
+  const pending = { plan: plan({ kind: 'ask', question: 'q', options: [{ label: '发', action: 'reply' as const, reply: 'R' }, { label: '发 2', action: 'reply' as const }] }), channel: 'D', ts: '1.1' };
+  it('只认最新那张卡；选过的不再执行；回复选项必须有自己的文字', () => {
+    assert.match(resolveOption(pending, '0.9', 0).error ?? '', /过期/);
+    assert.equal(resolveOption(pending, '1.1', 0).option?.reply, 'R');
+    assert.match(resolveOption(pending, '1.1', 1).error ?? '', /没有回复内容/);
+    assert.equal(resolveOption(pending, '1.1', -1).self, true);
+    assert.match(resolveOption({ ...pending, doneAt: 'x' }, '1.1', 0).error ?? '', /选过/);
+    assert.match(resolveOption(undefined, '1.1', 0).error ?? '', /找不到/);
   });
 });

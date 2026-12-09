@@ -33,7 +33,14 @@ export function decisionBlocks(d: DecisionCard): KnownBlock[] {
   const p = d.plan;
   const lines = [`*${escapeText(p.question ?? '这个要怎么处理？')}*`, escapeText(p.summary)];
   if (d.why) lines.push(`_${escapeText(d.why)}_`);
-  if (p.reply) lines.push(`建议回复：\n>${escapeText(p.reply).replace(/\n/g, '\n>')}`);
+  const quote = (t: string) => `>${escapeText(t).replace(/\n/g, '\n>')}`;
+  const replyOptions = (p.options ?? []).filter((o) => o.action === 'reply' && o.reply);
+  if (replyOptions.length) {
+    // 每个"发回复"的选项都把要发的原文写出来：你点的就是你看到的
+    for (const o of replyOptions) lines.push(`*${escapeText(o.label)}* 会发：\n${quote(o.reply!)}`);
+  } else if (p.reply) {
+    lines.push(`建议回复：\n${quote(p.reply)}`);
+  }
   const options = [...(p.options ?? []).map((o, index) => ({ label: o.label, index })), { label: '🙋 我自己处理', index: -1 }];
   return [
     { type: 'section', text: { type: 'mrkdwn', text: clip(`❓ *<${d.url}|${d.issueKey}>* ${escapeText(d.title)}`) } },
