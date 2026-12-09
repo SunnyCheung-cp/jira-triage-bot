@@ -64,7 +64,7 @@ export class FakeJira {
     return f;
   }
 
-  comment(key: string, author: JiraUser, text: string): void {
+  comment(key: string, author: JiraUser, text: string, mention?: JiraUser): void {
     const f = this.touch(key);
     const t = jt(this.now);
     const c: JiraComment = {
@@ -72,7 +72,18 @@ export class FakeJira {
       author,
       created: t,
       updated: t,
-      body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
+      body: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              ...(mention ? [{ type: 'mention', attrs: { id: mention.accountId, text: `@${mention.displayName}` } }] : []),
+              { type: 'text', text },
+            ],
+          },
+        ],
+      },
     };
     f.issue.fields.comment!.comments.push(c);
     f.issue.fields.comment!.total++;
@@ -97,6 +108,8 @@ export class FakeJira {
     const mineClause = /assignee = currentUser\(\)/.test(jql);
     const mine = mineClause && i.fields.assignee?.accountId === ME.accountId;
     const child = parent !== undefined && i.fields.parent?.key === parent;
+    // 扫 @ 我的时候用 `project = X`：整个项目都算
+    if (/project = /.test(jql) && !mineClause && parent === undefined) return true;
     return (mine || child) && i.fields.status?.statusCategory?.key !== 'done';
   }
 

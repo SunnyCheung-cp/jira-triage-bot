@@ -20,6 +20,10 @@ export interface WatcherOptions {
   ignoreOwn: boolean;
   /** 有有效变化时调用（M2：发提醒；M3 起：跑分析） */
   onChange: (e: IssueChangedEvent) => Promise<void>;
+  /** 扫"有人 @ 我"的范围（例如 `project = B2C`）；不设就不扫。只扫监控范围以外的任务 */
+  mentionJql?: string;
+  /** 范围外的任务里有新评论 @ 了我（每条评论只调用一次，任务不加入监控） */
+  onMention?: (e: IssueChangedEvent) => Promise<void>;
   /** 给 owner 发一条普通消息（基线完成、连续失败等） */
   notify: (text: string) => Promise<void>;
   now?: () => Date;
@@ -50,6 +54,33 @@ export class JiraWatcher {
   private scope(): string {
     const s = this.opts.scopeJql;
     return typeof s === 'function' ? s() : s;
+  }
+
+  /** 范围外被 @：只看新评论里 mention 了我的；评论 id 记下来去重（最多 500 个） */
+  private async scanMentions(minutes: number, since: string, handled: Set<string>): Promise<void> {
+    const { mentionJql, onMention, jira, store } = this.opts;
+    if (!mentionJql || !onMention) return;
+    const myAccountId = store.get().myAccountId;
+    if (!myAccountId) return;
+    const candidates = await jira.search(`(${mentionJql}) AND updated >= -${minutes}m ORDER BY updated ASC`, 200);
+    for (const c of candidates) {
+      if (handled.has(c.key)) continue;
+      const issue = await jira.getIssue(c.key);
+      const seen = new Set(store.get().mentionsSeen ?? []);
+      const fresh = detectChanges({
+        issue,
+        changelog: [],
+        lastSeenUpdated: since,
+        fallbackSince: since,
+        myAccountId,
+        ignoreOwn: true,
+      }).meaningful.filter((ch) => ch.kind === 'comment' && ch.mentionsMe && ch.commentId && !seen.has(ch.commentId));
+      if (!fresh.length) continue;
+      await onMention({ issue, url: jira.issueUrl(issue.key), changes: fresh, source: 'poll' });
+      store.update((s) => {
+        s.mentionsSeen = [...(s.mentionsSeen ?? []), ...fresh.map((ch) => ch.commentId!)].slice(-500);
+      });
+    }
   }
 
   /**
@@ -196,6 +227,8 @@ export class JiraWatcher {
       if (notified) changed++;
       else skipped++;
     }
+
+    await this.scanMentions(minutes, lastPollAt, new Set(issues.map((i) => i.key)));
 
     // 用"开始时间"推进游标，轮询期间发生的更新下次还会被扫到
     store.update((s) => {

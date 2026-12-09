@@ -19,6 +19,7 @@ describe('JiraWatcher', () => {
   let watcher: JiraWatcher;
   let hook: ((e: IssueChangedEvent) => void) | undefined;
   let release: string | undefined;
+  let mentions: IssueChangedEvent[];
 
   beforeEach(() => {
     fake = new FakeJira();
@@ -29,6 +30,7 @@ describe('JiraWatcher', () => {
     failNext = false;
     hook = undefined;
     release = undefined;
+    mentions = [];
     watcher = new JiraWatcher({
       jira: new JiraClient({ baseUrl: 'https://askmo.atlassian.net', email: 'x', apiToken: 'y', fetchImpl: fake.fetch }),
       store,
@@ -37,6 +39,10 @@ describe('JiraWatcher', () => {
       now: () => fake.now,
       notify: async (t) => {
         notices.push(t);
+      },
+      mentionJql: 'project = B2C',
+      onMention: async (e) => {
+        mentions.push(e);
       },
       onChange: async (e) => {
         if (failNext) {
@@ -97,6 +103,30 @@ describe('JiraWatcher', () => {
     fake.comment('B2C-50', ALICE, '取消监控后');
     await watcher.pollOnce();
     assert.equal(events.length, 1, '取消监控后不再提醒');
+  });
+
+  it('范围外的任务里有人 @ 我：提醒一次，不加入监控', async () => {
+    await watcher.pollOnce();
+    fake.addIssue('B2C-70', { assignee: ALICE });
+    fake.advance(5);
+    fake.comment('B2C-70', ALICE, ' 帮忙看下', ME);
+    fake.comment('B2C-70', ALICE, '没 @ 你');
+    fake.comment('B2C-1', ALICE, ' 范围内的走正常提醒', ME);
+    await watcher.pollOnce();
+    assert.deepEqual(mentions.map((m) => m.issue.key), ['B2C-70']);
+    assert.equal(mentions[0]!.changes.length, 1);
+    assert.equal(mentions[0]!.changes[0]!.mentionsMe, true);
+    assert.equal(store.get().issues['B2C-70'], undefined, '不加入监控');
+    assert.ok(events.some((e) => e.issue.key === 'B2C-1'));
+
+    fake.advance(5);
+    await watcher.pollOnce();
+    assert.equal(mentions.length, 1, '同一条评论不重复提醒');
+
+    fake.advance(5);
+    fake.comment('B2C-70', ME, ' 自己 @ 自己', ME);
+    await watcher.pollOnce();
+    assert.equal(mentions.length, 1, '自己写的不提醒');
   });
 
   it('别人的新评论会提醒；再轮询一次不重复提醒', async () => {
