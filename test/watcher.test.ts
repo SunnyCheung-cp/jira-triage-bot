@@ -20,6 +20,7 @@ describe('JiraWatcher', () => {
   let hook: ((e: IssueChangedEvent) => void) | undefined;
   let release: string | undefined;
   let mentions: IssueChangedEvent[];
+  let polled: string[][];
 
   beforeEach(() => {
     fake = new FakeJira();
@@ -31,6 +32,7 @@ describe('JiraWatcher', () => {
     hook = undefined;
     release = undefined;
     mentions = [];
+    polled = [];
     watcher = new JiraWatcher({
       jira: new JiraClient({ baseUrl: 'https://askmo.atlassian.net', email: 'x', apiToken: 'y', fetchImpl: fake.fetch }),
       store,
@@ -41,6 +43,9 @@ describe('JiraWatcher', () => {
         notices.push(t);
       },
       mentionJql: 'project = B2C',
+      onPolled: async (keys) => {
+        polled.push(keys);
+      },
       onMention: async (e) => {
         mentions.push(e);
       },
@@ -127,6 +132,16 @@ describe('JiraWatcher', () => {
     fake.comment('B2C-70', ME, ' 自己 @ 自己', ME);
     await watcher.pollOnce();
     assert.equal(mentions.length, 1, '自己写的不提醒');
+  });
+
+  it('每次增量轮询结束都报告扫到的任务（看板用）', async () => {
+    await watcher.pollOnce();
+    assert.equal(polled.length, 0, '基线不报告');
+    fake.advance(5);
+    fake.comment('B2C-1', ME, '自己的改动也要让看板刷新');
+    await watcher.pollOnce();
+    assert.equal(polled.length, 1);
+    assert.ok(polled[0]!.includes('B2C-1'), '自己的改动也算');
   });
 
   it('别人的新评论会提醒；再轮询一次不重复提醒', async () => {

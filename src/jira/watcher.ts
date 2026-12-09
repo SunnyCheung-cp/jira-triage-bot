@@ -26,6 +26,8 @@ export interface WatcherOptions {
   mentionJql?: string;
   /** 范围外的任务里有新评论 @ 了我（每条评论只调用一次，任务不加入监控） */
   onMention?: (e: IssueChangedEvent) => Promise<void>;
+  /** 每次增量轮询结束调用一次，参数是这次扫到的任务（包括你自己改的）；看板据此刷新 */
+  onPolled?: (keys: string[]) => Promise<void>;
   /** 给 owner 发一条普通消息（基线完成、连续失败等） */
   notify: (text: string) => Promise<void>;
   now?: () => Date;
@@ -237,6 +239,7 @@ export class JiraWatcher {
     store.update((s) => {
       s.lastPollAt = startedAt.toISOString();
     });
+    await this.opts.onPolled?.(issues.map((i) => i.key)).catch((err: unknown) => logger.warn({ err }, '轮询后的刷新失败'));
     return { mode: 'incremental', scanned: issues.length, changed, skipped };
   }
 

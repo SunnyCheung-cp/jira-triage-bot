@@ -78,6 +78,10 @@ export async function sendText(text: string): Promise<MessageRef> {
   return { channel, ts: res.ts };
 }
 
+export async function deleteMessage(ref: MessageRef): Promise<void> {
+  await slackApp.client.chat.delete(ref);
+}
+
 export async function updateText(ref: MessageRef, text: string): Promise<void> {
   await slackApp.client.chat.update({ ...ref, text, blocks: [] });
 }
@@ -397,7 +401,9 @@ slackApp.message(async ({ message, say }) => {
     const m = pattern.exec(text);
     if (!m) continue;
     try {
-      await say(await handler(m[1]?.trim() ?? ''));
+      const out = await handler(m[1]?.trim() ?? '');
+      // 指令自己已经发了消息（例如看板）时返回空字符串
+      if (out) await say(out);
     } catch (err) {
       logger.error({ err, text }, '处理私信指令出错');
       await say(`❌ 出错了：${String(err)}`);

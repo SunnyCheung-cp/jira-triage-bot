@@ -19,6 +19,7 @@ import { createReplyDrafter } from './reply/draft.js';
 import { latestActivity, noticeLines, planNotice, routeChange } from './notify/notice.js';
 import { createReplyFlow, type ReplyUi } from './reply/flow.js';
 import type { NoticeView } from './slack/blocks.js';
+import { buildBoard } from './release/board.js';
 import {
   type MessageRef,
   onCommand,
@@ -26,6 +27,7 @@ import {
   onNoticeAnalyze,
   onOwnerActivity,
   onReply,
+  deleteMessage,
   postInThread,
   postNotice,
   replyInThread,
@@ -34,6 +36,7 @@ import {
   sendTriage,
   slackApp,
   updateNotice,
+  updateText,
 } from './slack/app.js';
 import { patchIssue, recordUsage, Store, type UsageKind } from './store.js';
 import type { Usage } from './llm/types.js';
@@ -144,7 +147,8 @@ const digest = createDigest({
   jira,
   scopeJql: scope,
   send: async (text) => {
-    await sendText(`${text}\n${budget.todayLine()}`);
+    const board = store.get().release ? '\n📋 发 `看板` 查看 release 进度' : '';
+    await sendText(`${text}\n${budget.todayLine()}${board}`);
   },
 });
 
@@ -162,6 +166,46 @@ onCommand(/^(?:digest|汇总)$/i, '`汇总` 立即发一次待处理汇总', asy
   await digest.sendNow({ markSent: false });
   return '✅ 已发送汇总（不影响今天 10:00 的自动汇总）';
 });
+
+/** release 看板：原地更新私信里同一条消息；move 时删掉旧的、在最底部重发 */
+async function refreshBoard(opts: { move?: boolean } = {}): Promise<string | undefined> {
+  const release = store.get().release;
+  if (!jira || !release) return undefined;
+  const [parent, children] = await Promise.all([jira.getIssue(release.key), jira.search(`parent = ${release.key}`, 500)]);
+  const text = buildBoard({
+    release: { key: release.key, title: parent.fields.summary, url: jira.issueUrl(release.key) },
+    children,
+    state: store.get(),
+    now: new Date(),
+    issueUrl: (k) => jira!.issueUrl(k),
+  });
+  let ref = release.board;
+  if (ref && opts.move) {
+    await deleteMessage(ref).catch(() => undefined);
+    ref = undefined;
+  }
+  if (ref) {
+    try {
+      await updateText(ref, text);
+    } catch (err) {
+      // 看板消息被删了：重新发一条
+      logger.warn({ err }, '更新看板失败，重新发一条');
+      ref = undefined;
+    }
+  }
+  if (!ref) ref = await sendText(text);
+  const board = ref;
+  store.update((s) => {
+    if (s.release?.key === release.key) s.release.board = board;
+  });
+  return text;
+}
+
+/** 换 release / 取消监控时，旧看板改成一行归档说明 */
+async function archiveBoard(release: NonNullable<ReturnType<Store['get']>['release']>): Promise<void> {
+  if (!release.board) return;
+  await updateText(release.board, `📦 已归档：${release.key} 的看板（不再更新）`).catch(() => undefined);
+}
 
 /** 轻提醒的内容：谁、做了什么 / 说了什么 */
 function noticeView(e: IssueChangedEvent, footer?: string): NoticeView {
@@ -369,6 +413,10 @@ function setupJira(): string {
       await sendText(t);
     },
     onChange: handleChange,
+    // 每次轮询扫到任务就刷新一次看板（包括你自己改的状态）
+    onPolled: async (keys) => {
+      if (keys.length && store.get().release) await refreshBoard();
+    },
   });
 
   // webhook 模式下轮询改为每 30 分钟兜底一次（Mac 睡眠期间漏掉的推送靠它补）
@@ -405,14 +453,17 @@ function setupJira(): string {
   onCommand(/^(?:watch|监控)\s+(\S+)$/i, '`监控 B2C-4971` 监控这个 release 主任务下的所有子任务', async (raw) => {
     const key = parseKey(raw);
     const parent = await jira.getIssue(key);
-    const previous = store.get().release?.key;
+    const old = store.get().release;
+    const previous = old?.key;
+    if (old && old.key !== key) await archiveBoard(old);
     store.update((s) => {
-      s.release = { key, setAt: new Date().toISOString() };
+      s.release = { key, setAt: new Date().toISOString(), ...(old?.key === key && old.board ? { board: old.board } : {}) };
     });
     const added = await watcher!.baselineRelease(key);
+    await refreshBoard({ move: true });
     return [
       `👀 开始监控 <${jira.issueUrl(key)}|${key}> ${parent.fields.summary}`,
-      `已记下 ${added} 个之前没跟踪的子任务，之后它们有新变化会提醒你（别人的任务只分析、不自动修）。`,
+      `已记下 ${added} 个之前没跟踪的子任务，之后它们有新变化会提醒你（别人的任务只分析、不自动修）。看板在上面这条消息，私信 \`看板\` 可以把它挪到最底部。`,
       previous && previous !== key ? `不再监控上一个 release ${previous}。` : '',
     ]
       .filter(Boolean)
@@ -424,9 +475,15 @@ function setupJira(): string {
       ? `👀 正在监控 <${jira.issueUrl(r.key)}|${r.key}>（${new Date(r.setAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })} 设置）。发 \`取消监控\` 停止。`
       : '现在只监控分配给你的任务。发 `监控 B2C-xxxx` 监控一个 release 主任务下的所有子任务。';
   });
+  onCommand(/^(?:board|看板)$/i, '`看板` 刷新 release 看板并挪到最底部', async () => {
+    if (!store.get().release) return '还没有监控 release。发 `监控 B2C-xxxx` 开始。';
+    await refreshBoard({ move: true });
+    return '';
+  });
   onCommand(/^(?:unwatch|取消监控)$/i, '`取消监控` 只监控分配给你的任务', async () => {
     const r = store.get().release;
     if (!r) return '本来就没有监控 release。';
+    await archiveBoard(r);
     store.update((s) => {
       delete s.release;
     });

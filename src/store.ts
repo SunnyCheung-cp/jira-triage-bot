@@ -83,7 +83,7 @@ export interface State {
   /** 范围外被 @ 时已经提醒过的评论 id（去重，最多 500 个） */
   mentionsSeen?: string[];
   /** 当前监控的 release 主任务：它下面的子任务不管分配给谁都会被监控 */
-  release?: { key: string; setAt: string };
+  release?: { key: string; setAt: string; board?: { channel: string; ts: string } };
   /** 上次成功轮询的开始时间（ISO） */
   lastPollAt?: string;
   issues: Record<string, IssueRecord>;
