@@ -9,6 +9,13 @@ export const REPO_CHECKS: Record<string, RepoCheck> = {
   'pathfinder-web': { typecheck: ['--no-install', 'tsc', '-b'] },
 };
 
+/** STG 部署用的 git tag 前缀（CircleCI 按 tag 部署，见各仓库 .circleci/config.yml） */
+export const STAGING_TAG_PREFIX: Record<string, string> = {
+  'career-takes-web': 'staging-ct-v',
+  'pathfinder-web': 'staging-ct-v',
+  'career-jobs-web': 'staging-cj-v',
+};
+
 /** 返回仓库的基础分支环境变量名，例如 'pathfinder-web' → 'FIX_BASE_PATHFINDER_WEB' */
 export function fixBaseEnvName(repo: string): string {
   return `FIX_BASE_${repo.toUpperCase().replace(/-/g, '_')}`;

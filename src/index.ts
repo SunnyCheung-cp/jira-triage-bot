@@ -74,6 +74,9 @@ const MAX_COLLEAGUE_ANSWERS_PER_DAY = 30;
 import type { Usage } from './llm/types.js';
 import type { Decision } from './types.js';
 import { createAnalyzer } from './triage/analyze.js';
+import { createFollowupFixer } from './followup/agent.js';
+import { createFollowup, stagingComment } from './followup/followup.js';
+import { STAGING_TAG_PREFIX } from './fix/repos.js';
 
 const dataDir = resolve(config.DATA_DIR);
 const store = new Store(join(dataDir, 'state.json'));
@@ -403,6 +406,98 @@ const autopilotOn = () => config.AUTOPILOT && !store.get().autopilot?.paused;
 const issueTitle = (key: string) => store.get().issues[key]?.summary ?? key;
 const log = (key: string, title: string, kind: AutopilotLogEntry['kind'], text: string, url?: string, ref?: string) =>
   appendLog(store, { at: new Date().toISOString(), key, title, kind, text, ...(url ? { url } : {}), ...(ref ? { ref } : {}) });
+
+/** 修复相关的进度发在这个任务卡片的线程里；没有卡片就发一条新消息 */
+async function sayFix(key: string, text: string): Promise<void> {
+  try {
+    await threadUi(key).say(text);
+  } catch {
+    await sendText(`*${key}*：${text}`);
+  }
+}
+
+const quoteLines = (t: string) => `>${t.slice(0, 1500).replace(/\n/g, '\n>')}`;
+
+// ---- 跟进机器人开的 PR：review 意见 → 改 / 回复；合并 → staging tag 部署成功 → 通知 QA ----
+const followupFixer =
+  fixLlm && config.PR_FOLLOWUP
+    ? createFollowupFixer({
+        llm: fixLlm,
+        model: config.FIX_MODEL,
+        workspaceDir: config.WORKSPACE_DIR,
+        worktreesDir: join(dataDir, 'worktrees'),
+        limits: { maxTurns: config.FIX_MAX_TURNS, maxInputTokens: config.FIX_MAX_INPUT_TOKENS, maxTokensPerTurn: 16_000 },
+        exec: realExec,
+        gh: realExec,
+        onUsage: track('fix'),
+      })
+    : undefined;
+
+const followup =
+  followupFixer && jira
+    ? createFollowup({
+        store,
+        gh: realExec,
+        workspaceDir: config.WORKSPACE_DIR,
+        stagingPrefix: (repo) => STAGING_TAG_PREFIX[repo],
+        async onFeedback(key, pr, items) {
+          const blocked = budget.blockedReason();
+          if (blocked) {
+            // 没处理就不算看过：预算恢复后下次跟进再处理
+            store.update((s) => {
+              const f = s.issues[key]?.fix?.followup;
+              if (f) f.seen = f.seen.filter((id) => !items.some((i) => i.id === id));
+            });
+            return;
+          }
+          await sayFix(key, `👀 PR 有 ${items.length} 条新意见（${[...new Set(items.map((i) => i.by))].join('、')}），正在处理… ${pr.url}`);
+          const r = await followupFixer.respond({ key, pr, items, triage: store.get().issues[key]?.triage });
+          if ('error' in r) {
+            await sayFix(key, `❌ 处理 PR 意见没做成：${r.error}`);
+            log(key, issueTitle(key), 'failed', `PR 意见没处理成：${r.error.slice(0, 150)}`, pr.url);
+            return;
+          }
+          await sayFix(key, `${r.changed ? `✅ 已按意见修改并 push（${r.sha}）` : '💬 只回答，没改代码'}，PR 上的回复：\n${quoteLines(r.reply)}`);
+          log(key, issueTitle(key), r.changed ? 'fix' : 'reply', r.changed ? `按 PR 意见改了代码（${r.sha}）` : '回答了 PR 上的问题', pr.url);
+        },
+        async onChecksFailed(key, url, names) {
+          await sayFix(key, `⚠️ PR 检查失败：${names.join('、')} ${url}`);
+          log(key, issueTitle(key), 'failed', `PR 检查失败：${names.join('、')}`, url);
+        },
+        async onMerged(key, url) {
+          await sayFix(key, `🔀 PR 已合并，等 staging tag 部署后通知 QA ${url}`);
+          log(key, issueTitle(key), 'fyi', 'PR 已合并，等上 STG', url);
+        },
+        async onClosed(key, url) {
+          await sayFix(key, `🚫 PR 没合并就被关了，不再跟进 ${url}`);
+          log(key, issueTitle(key), 'fyi', 'PR 被关掉（没合并）', url);
+        },
+        async onStagingFailed(key, tag) {
+          await sayFix(key, `⚠️ ${tag} 部署失败（CircleCI），修好重新打 tag 后我再通知 QA`);
+          log(key, issueTitle(key), 'failed', `${tag} 部署失败`);
+        },
+        async onStaging(key, deploys) {
+          const title = issueTitle(key);
+          const text = stagingComment(deploys, store.get().issues[key]?.fix?.qaNotes);
+          const tags = deploys.map((d) => d.tag).join('、');
+          if (autopilotOn() && key.startsWith('B2C-')) {
+            const { commentUrl } = await replyFlow.autoSend(key, text);
+            const status = (await jira!.getIssue(key)).fields.status?.name ?? '';
+            const moved = isFixedStage(status) ? 'already' : await jira!.transitionTo(key, 'In STG');
+            const note = moved === 'moved' ? '，状态改为 In STG' : moved === 'unavailable' ? '（工作流里没有到 In STG 的转换，状态没改）' : '';
+            await sayFix(key, `🚀 已上 STG（${tags}），在 Jira 通知了 QA${note} <${commentUrl}|查看评论>`);
+            log(key, title, 'reply', `已上 STG（${tags}），通知 QA 验证${note}`, commentUrl);
+            return;
+          }
+          // 自动驾驶暂停 / 不是 B2C：起草好，你点发送
+          const ref = store.get().issues[key]?.slack ?? (await sendText(`🚀 *${key}* 已上 STG（${tags}）`));
+          await replyFlow.createDraft(key, text, replyUiAt(ref.channel, ref.ts));
+          log(key, title, 'ask', `已上 STG（${tags}），通知 QA 的评论等你发`);
+        },
+      })
+    : undefined;
+let lastFollowupAt = 0;
+const FOLLOWUP_EVERY_MS = 10 * 60_000;
 
 /** 规则不让自动做时，给决策卡补上默认选项 */
 function askOptions(plan: JudgePlan, wanted: JudgePlan['kind']): JudgeOption[] {
@@ -790,6 +885,11 @@ const summaryJob = createSummaryJob({
   },
 });
 
+onCommand(/^(?:follow\s*up|跟进)$/i, '`跟进` 立即检查机器人开的 PR（review 意见、合并、上 STG）', async () => {
+  if (!followup || !watcher) return 'PR 跟进没启用（需要修复模型，且 PR_FOLLOWUP 没关）';
+  lastFollowupAt = Date.now();
+  return watcher.enqueueJob('followup', () => followup.check()) ? '🔍 已排队检查 PR，有进展会发在各任务的线程里' : '⏳ 已经在检查了';
+});
 onCommand(/^(?:sweep|扫一遍)$/i, '`扫一遍` 主动处理当前 release 里你的、还没处理过的子任务', async () => queueSweep('你让我扫一遍'));
 
 onCommand(/^(?:summary|总结)$/i, '`总结` 立即发一次自动驾驶总结', async () => {
@@ -1066,6 +1166,11 @@ function setupJira(): string {
     // 每次轮询扫到任务就刷新一次看板（包括你自己改的状态）
     onPolled: async (keys) => {
       if (keys.length && store.get().release) await refreshBoard();
+      // PR 跟进最多 10 分钟一次，放进同一个串行队列（会改代码、发评论）
+      if (followup && Date.now() - lastFollowupAt >= FOLLOWUP_EVERY_MS) {
+        lastFollowupAt = Date.now();
+        watcher?.enqueueJob('followup', () => followup.check());
+      }
     },
   });
 

@@ -17,6 +17,25 @@ export interface FixRecord {
   prUrls?: string[];
   error?: string;
   at: string;
+  /** 修复 Agent 给的 QA 验证要点（上 STG 时发给 QA） */
+  qaNotes?: string[];
+  /** PR 开了以后的跟进（src/followup） */
+  followup?: FixFollowup;
+}
+
+export interface FixFollowup {
+  /** 已经处理过的 PR 意见 id（review:… / comment:… / inline:…） */
+  seen: string[];
+  /** 已经通知过的失败检查名 */
+  checks: string[];
+  /** 已合并的 PR → 合并提交 */
+  merged: Record<string, string>;
+  /** 没合并就被关掉的 PR */
+  closed: string[];
+  /** 已经通知过部署失败的 staging tag */
+  stgFailedTag?: string;
+  /** STG 动作做完（之后不再跟进） */
+  stgDoneAt?: string;
 }
 
 export interface IssueRecord {

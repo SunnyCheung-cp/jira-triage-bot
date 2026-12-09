@@ -26,6 +26,7 @@ src/
 ├── jira/changes.ts   # pure: what counts as a meaningful change
 ├── notify/notice.ts  # routeChange (notice vs analyze), notice lines, thread continuation, latest activity
 ├── release/board.ts  # release board text grouped by workflow status
+├── followup/*.ts     # PR follow-up: gh reads (gh.ts), loop (followup.ts), review-feedback agent (agent.ts)
 ├── autopilot/*.ts    # judge agent → decideAction policy → reply / fix / ask / fyi; action log; 12:00 / 18:00 summary
 ├── assistant/*.ts    # DM chat assistant: read-only Jira/local tools + submit_answer with proposed actions
 ├── jira/scope.ts     # effectiveScope: base JQL OR children of the watched release (`监控 KEY`)
@@ -92,7 +93,11 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   The main checkout is never switched or modified (work happens in a worktree from the base branch).
   Follow the target workspace's `CLAUDE.md` (`/Users/cpuser/Desktop/office/project/career/CLAUDE.md`).
 - Bot code (not the model) commits, then pushes only the `fix/<KEY>-*` branch it created in this run —
-  never an existing branch, no merge, no force push — and opens the PR with `gh`.
+  never an existing branch, no merge, no force push — and opens the PR with `gh`. The one exception is PR follow-up
+  (`followup/*`, `PR_FOLLOWUP`): for a PR the bot opened (`fix.status = pr_opened`), review feedback from someone other
+  than the PR author / a bot runs the follow-up agent (same tools and write rules as the fix agent) in a worktree of
+  that `fix/<KEY>-*` branch; checks must pass, then it pushes a new commit to that same branch (fast-forward only) and
+  answers on the PR with `gh pr comment`.
 - Auto-fix needs the gate to pass (`fix/gate.ts`: recommendation fix, confidence 高, effort S, risk 低, one repo in
   `REPO_CHECKS`, local branch == base, assigned to me, no running / pr_opened / failed record). With the autopilot on
   (`AUTOPILOT=true`, default) the judge decides when to try a fix and the gate is the only switch; `AUTO_FIX` only
@@ -107,7 +112,10 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   old fix into `fixHistory` (`archiveFix`) so the issue can be fixed again on a `fix/<KEY>-r<N>-*` branch, and tells the judge to prioritise it.
 - Jira writes: (1) the owner clicks 「发送到 Jira」 on a reply draft — one comment, plus a move to
   `In Progress` for fix-type replies; (2) a fix that opened a PR — one comment with the PR links, and a
-  move to `In Progress` only when the status category is `new`. Nothing else writes to Jira.
+  move to `In Progress` only when the status category is `new`; (3) autopilot replies that pass `decideAction`;
+  (4) PR follow-up: once every PR of a fix is merged and the newest staging tag (`STAGING_TAG_PREFIX`) contains the merge
+  commit with CircleCI status `success`, one fixed-template comment (`stagingComment`) plus a move to `In STG` when the
+  status is earlier — only with the autopilot on and a B2C issue, otherwise it becomes a reply draft. Nothing else writes to Jira.
 - Budget: every agent run reports usage through `onUsage`; `budget.record` prices it. When
   `blockedReason()` is set, don't start analyses or fixes (reply drafts are allowed). Checks (`tsc` /
   `eslint`) run with `CHECK_ENV_KEYS` only — never pass the bot's env to commands that execute repo code.

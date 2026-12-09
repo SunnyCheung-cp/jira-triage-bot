@@ -337,7 +337,7 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi)
       }
 
       const prUrls = prs.map((p) => p.url);
-      setFix(key, { status: 'pr_opened', repos, prUrls, branch, base, at: new Date().toISOString() });
+      setFix(key, { status: 'pr_opened', repos, prUrls, branch, base, qaNotes: submit.qaNotes, at: new Date().toISOString() });
       opened = { prs, checks, base, warnings, changed, repos, root, branch, prUrls };
     } catch (err) {
       const reason = errMsg(err);
