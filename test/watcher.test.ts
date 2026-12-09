@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, it } from 'node:test';
 import { JiraClient } from '../src/jira/client.js';
+import { effectiveScope } from '../src/jira/scope.js';
 import { JiraWatcher, type IssueChangedEvent } from '../src/jira/watcher.js';
 import { patchIssue, Store } from '../src/store.js';
 import { ALICE, FakeJira, ME } from './fakeJira.js';
@@ -17,6 +18,7 @@ describe('JiraWatcher', () => {
   let failNext: boolean;
   let watcher: JiraWatcher;
   let hook: ((e: IssueChangedEvent) => void) | undefined;
+  let release: string | undefined;
 
   beforeEach(() => {
     fake = new FakeJira();
@@ -26,10 +28,11 @@ describe('JiraWatcher', () => {
     notices = [];
     failNext = false;
     hook = undefined;
+    release = undefined;
     watcher = new JiraWatcher({
       jira: new JiraClient({ baseUrl: 'https://askmo.atlassian.net', email: 'x', apiToken: 'y', fetchImpl: fake.fetch }),
       store,
-      scopeJql: 'assignee = currentUser() AND statusCategory != Done',
+      scopeJql: () => effectiveScope('assignee = currentUser() AND statusCategory != Done', release),
       ignoreOwn: true,
       now: () => fake.now,
       notify: async (t) => {
@@ -69,6 +72,31 @@ describe('JiraWatcher', () => {
     const rec = store.get().issues['B2C-9'];
     assert.deepEqual(rec?.slack, { channel: 'D', ts: '9' });
     assert.equal(rec?.summary, 'B2C-9 summary');
+  });
+
+  it('监控 release：先记下现有子任务，之后别人子任务的新变化会提醒', async () => {
+    await watcher.pollOnce();
+    fake.addIssue('B2C-50', { assignee: ALICE, parent: 'B2C-4971' });
+    fake.addIssue('B2C-51', { assignee: ALICE, parent: 'B2C-9999' });
+    release = 'B2C-4971';
+    assert.equal(await watcher.baselineRelease('B2C-4971'), 1);
+    assert.equal(events.length, 0);
+    const rec = store.get().issues['B2C-50'];
+    assert.equal(rec?.assigneeId, ALICE.accountId);
+    assert.equal(rec?.assigneeName, ALICE.displayName);
+    assert.equal(store.get().issues['B2C-51'], undefined);
+
+    fake.advance(5);
+    fake.comment('B2C-50', ALICE, '还有问题');
+    fake.comment('B2C-51', ALICE, '不在监控范围');
+    await watcher.pollOnce();
+    assert.deepEqual(events.map((e) => e.issue.key), ['B2C-50']);
+
+    release = undefined;
+    fake.advance(5);
+    fake.comment('B2C-50', ALICE, '取消监控后');
+    await watcher.pollOnce();
+    assert.equal(events.length, 1, '取消监控后不再提醒');
   });
 
   it('别人的新评论会提醒；再轮询一次不重复提醒', async () => {

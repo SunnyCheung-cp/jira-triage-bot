@@ -36,7 +36,9 @@ export function collectDigest(state: State, openKeys: Set<string> | undefined, i
   for (const key of Object.keys(state.issues).sort()) {
     if (openKeys && !openKeys.has(key)) continue;
     const rec = state.issues[key]!;
-    const item = (note: string): DigestItem => ({ key, title: rec.triage?.title ?? rec.summary, url: issueUrl(key), note });
+    const others = rec.assigneeId && state.myAccountId && rec.assigneeId !== state.myAccountId;
+    const title = `${rec.triage?.title ?? rec.summary}${others ? `（${rec.assigneeName ?? '别人'}）` : ''}`;
+    const item = (note: string): DigestItem => ({ key, title, url: issueUrl(key), note });
     if (rec.fix?.status === 'running') continue;
     if (rec.fix?.status === 'pr_opened') {
       g.prs.push(item((rec.fix.prUrls ?? []).join(', ') || '（没有记录 PR 链接）'));
@@ -122,7 +124,8 @@ async function openKeysOf(jira: JiraClient, scopeJql: string, keys: string[]): P
 export interface DigestOptions {
   store: Store;
   jira?: JiraClient;
-  scopeJql: string;
+  /** 传函数时每次发汇总重新取（监控的 release 会变） */
+  scopeJql: string | (() => string);
   send: (text: string) => Promise<void>;
   now?: () => Date;
 }
@@ -143,7 +146,7 @@ export function createDigest(o: DigestOptions): { maybeSend(): Promise<boolean>;
     let jiraFailed = false;
     if (o.jira && keys.length > 0) {
       try {
-        openKeys = await openKeysOf(o.jira, o.scopeJql, keys);
+        openKeys = await openKeysOf(o.jira, typeof o.scopeJql === 'function' ? o.scopeJql() : o.scopeJql, keys);
       } catch (err) {
         logger.warn({ err }, '汇总：Jira 查询失败，照常发送');
         jiraFailed = true;

@@ -89,6 +89,8 @@ export interface EvaluateInput {
   bases: Record<string, string>;
   workspaceDir: string;
   exec: Exec;
+  /** 经办人是不是我；false 时只分析不自动修（监控 release 时会分析别人的任务） */
+  assignedToMe?: boolean;
 }
 
 /**
@@ -97,6 +99,7 @@ export interface EvaluateInput {
  */
 export async function evaluateAutoFix(input: EvaluateInput): Promise<GateResult> {
   const { triage, autoFix, fix, bases, workspaceDir, exec } = input;
+  if (input.assignedToMe === false) return { ok: false, reason: '不是你的任务，只分析不自动修' };
   const pre = autoFixGate({ triage, fix, autoFix: true });
   if (!pre.ok) return pre;
   const dir = join(workspaceDir, pre.repo);

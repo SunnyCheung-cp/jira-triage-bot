@@ -33,7 +33,7 @@ export class FakeJira {
     this.now = new Date(this.now.getTime() + minutes * 60_000);
   }
 
-  addIssue(key: string, opts: { summary?: string; assignee?: JiraUser; creator?: JiraUser } = {}): JiraIssue {
+  addIssue(key: string, opts: { summary?: string; assignee?: JiraUser; creator?: JiraUser; parent?: string } = {}): JiraIssue {
     const t = jt(this.now);
     const issue: JiraIssue = {
       id: String(this.issues.size + 1),
@@ -52,6 +52,7 @@ export class FakeJira {
         comment: { comments: [], total: 0 },
       },
     };
+    if (opts.parent) issue.fields.parent = { key: opts.parent };
     this.issues.set(key, { issue, changelog: [] });
     return issue;
   }
@@ -90,8 +91,13 @@ export class FakeJira {
     f.changelog.push({ id: String(f.changelog.length + 1), author: by, created: jt(this.now), items: [{ field: 'assignee', fromString: 'Bob', toString: ME.displayName }] });
   }
 
-  private inScope(i: JiraIssue): boolean {
-    return i.fields.assignee?.accountId === ME.accountId && i.fields.status?.statusCategory?.key !== 'done';
+  /** 只模拟本项目用到的两种范围：分配给我，以及 `parent = KEY`（监控 release 时） */
+  private inScope(i: JiraIssue, jql: string): boolean {
+    const parent = /parent = "?([A-Z][A-Z0-9]+-\d+)"?/.exec(jql)?.[1];
+    const mineClause = /assignee = currentUser\(\)/.test(jql);
+    const mine = mineClause && i.fields.assignee?.accountId === ME.accountId;
+    const child = parent !== undefined && i.fields.parent?.key === parent;
+    return (mine || child) && i.fields.status?.statusCategory?.key !== 'done';
   }
 
   readonly fetch: typeof fetch = async (input, init) => {
@@ -132,7 +138,7 @@ export class FakeJira {
     if (url.pathname === '/rest/api/3/search/jql') {
       if (this.failSearch) return json({ errorMessages: ['search failed'] }, this.failSearch);
       const jql = url.searchParams.get('jql') ?? '';
-      let list = [...this.issues.values()].map((f) => f.issue).filter((i) => this.inScope(i));
+      let list = [...this.issues.values()].map((f) => f.issue).filter((i) => this.inScope(i, jql));
       const keyMatch = /key = "([^"]+)"/.exec(jql);
       if (keyMatch && this.strictKeys && !this.issues.has(keyMatch[1]!)) {
         return json({ errorMessages: [`An issue with key '${keyMatch[1]}' does not exist for field 'key'.`] }, 400);

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { adfToText, textToAdf } from '../src/jira/adf.js';
 import { jiraTime, summarizeTrigger } from '../src/jira/changes.js';
+import { effectiveScope } from '../src/jira/scope.js';
 import type { KnownBlock } from '@slack/types';
 import { startWebhookServer } from '../src/jira/webhook.js';
 import { replyDraftBlocks, replyEditView, triageBlocks } from '../src/slack/blocks.js';
@@ -39,6 +40,15 @@ describe('textToAdf', () => {
     assert.equal(doc.content?.[0]?.attrs?.level, 3);
     assert.equal(doc.content?.[3]?.content?.length, 2);
     assert.equal(adfToText(doc.content?.[1]), 'The date string\nis invalid.');
+  });
+});
+
+describe('effectiveScope', () => {
+  it('监控 release 时把子任务并进来', () => {
+    const base = 'assignee = currentUser() AND statusCategory != Done';
+    assert.equal(effectiveScope(base, undefined), base);
+    assert.equal(effectiveScope(base, 'B2C-4971'), `(${base}) OR (parent = B2C-4971 AND statusCategory != Done)`);
+    assert.throws(() => effectiveScope(base, 'B2C-4971 OR 1=1'), /任务号/);
   });
 });
 

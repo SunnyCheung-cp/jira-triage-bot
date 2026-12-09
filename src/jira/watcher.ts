@@ -1,6 +1,6 @@
 import { logger } from '../logger.js';
 import { SerialQueue } from '../queue.js';
-import type { Store } from '../store.js';
+import type { IssueRecord, Store } from '../store.js';
 import { detectChanges, type IssueChange } from './changes.js';
 import type { JiraClient } from './client.js';
 import type { JiraIssue } from './types.js';
@@ -15,8 +15,8 @@ export interface IssueChangedEvent {
 export interface WatcherOptions {
   jira: JiraClient;
   store: Store;
-  /** 监控范围，默认：分配给我、未完成 */
-  scopeJql: string;
+  /** 监控范围，默认：分配给我、未完成；传函数时每次轮询重新取（监控的 release 会变） */
+  scopeJql: string | (() => string);
   ignoreOwn: boolean;
   /** 有有效变化时调用（M2：发提醒；M3 起：跑分析） */
   onChange: (e: IssueChangedEvent) => Promise<void>;
@@ -45,6 +45,37 @@ export class JiraWatcher {
 
   constructor(private readonly opts: WatcherOptions) {
     this.now = opts.now ?? (() => new Date());
+  }
+
+  private scope(): string {
+    const s = this.opts.scopeJql;
+    return typeof s === 'function' ? s() : s;
+  }
+
+  /**
+   * 开始监控一个 release：把它下面现有的、还没记录的子任务记成基线（不提醒），返回新记下的数量。
+   * 放进同一个串行队列，不和轮询同时写记录。
+   */
+  baselineRelease(releaseKey: string): Promise<number> {
+    return new Promise((resolvePromise, reject) => {
+      const queued = this.queue.enqueue(`release:${releaseKey}`, async () => {
+        try {
+          const children = await this.opts.jira.search(`parent = ${releaseKey} AND statusCategory != Done`, 2000);
+          let added = 0;
+          this.opts.store.update((s) => {
+            for (const i of children) {
+              if (s.issues[i.key]) continue;
+              s.issues[i.key] = { ...recordFields(i), decision: 'pending' };
+              added++;
+            }
+          });
+          resolvePromise(added);
+        } catch (err) {
+          reject(err);
+        }
+      });
+      if (!queued) reject(new Error(`${releaseKey} 已在处理中`));
+    });
   }
 
   /** 启动：先立即跑一次（同时完成启动补抓），之后按间隔轮询 */
@@ -78,7 +109,7 @@ export class JiraWatcher {
   /** webhook / 手动指定某个任务时用 */
   triggerIssue(key: string, source: IssueChangedEvent['source']): boolean {
     return this.queue.enqueue(`issue:${key}`, async () => {
-      const inScope = await this.opts.jira.search(`(${this.opts.scopeJql}) AND key = "${key}"`, 1);
+      const inScope = await this.opts.jira.search(`(${this.scope()}) AND key = "${key}"`, 1);
       const issue = inScope[0];
       if (!issue) {
         logger.info({ key }, '任务不在监控范围内（不是我的或已完成），跳过');
@@ -103,8 +134,7 @@ export class JiraWatcher {
       store.update((s) => {
         s.issues[key] = {
           ...s.issues[key],
-          updated: issue.fields.updated,
-          summary: issue.fields.summary,
+          ...recordFields(issue),
           lastNotifiedAt: this.now().toISOString(),
           decision: 'pending',
         };
@@ -122,7 +152,8 @@ export class JiraWatcher {
   }
 
   async pollOnce(): Promise<PollSummary> {
-    const { jira, store, scopeJql } = this.opts;
+    const { jira, store } = this.opts;
+    const scopeJql = this.scope();
     const startedAt = this.now();
 
     let myAccountId = store.get().myAccountId;
@@ -139,10 +170,10 @@ export class JiraWatcher {
 
     // 首次运行：只记录基线，不逐个提醒，避免一次性刷屏
     if (!lastPollAt) {
-      const issues = await jira.search(`(${scopeJql}) ORDER BY updated DESC`);
+      const issues = await jira.search(`(${scopeJql}) ORDER BY updated DESC`, 2000);
       store.update((s) => {
         for (const i of issues) {
-          s.issues[i.key] = { updated: i.fields.updated, summary: i.fields.summary, decision: 'pending' };
+          s.issues[i.key] = { ...recordFields(i), decision: 'pending' };
         }
         s.lastPollAt = startedAt.toISOString();
       });
@@ -213,11 +244,20 @@ export class JiraWatcher {
       const prev = s.issues[issue.key];
       s.issues[issue.key] = {
         ...prev,
-        updated: issue.fields.updated,
-        summary: issue.fields.summary,
+        ...recordFields(issue),
         ...(notify ? { lastNotifiedAt: this.now().toISOString(), decision: 'pending' as const } : {}),
       };
     });
     return notify;
   }
+}
+
+/** 每次处理任务时写进记录的基本字段（经办人用于汇总里标出别人的任务） */
+function recordFields(i: JiraIssue): Pick<IssueRecord, 'updated' | 'summary' | 'assigneeId' | 'assigneeName'> {
+  return {
+    updated: i.fields.updated,
+    summary: i.fields.summary,
+    assigneeId: i.fields.assignee?.accountId,
+    assigneeName: i.fields.assignee?.displayName,
+  };
 }

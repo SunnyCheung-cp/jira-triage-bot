@@ -29,6 +29,7 @@ export interface JiraIssueFields {
   priority?: { name: string };
   issuetype?: { name: string };
   assignee?: JiraUser | null;
+  parent?: { key: string };
   reporter?: JiraUser | null;
   creator?: JiraUser | null;
   description?: AdfNode | string | null;

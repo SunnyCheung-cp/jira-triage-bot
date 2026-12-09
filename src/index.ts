@@ -11,6 +11,7 @@ import { createFixer, resetInterruptedFixes } from './fix/pipeline.js';
 import { JiraClient } from './jira/client.js';
 import type { IssueChangedEvent } from './jira/watcher.js';
 import { JiraWatcher } from './jira/watcher.js';
+import { effectiveScope } from './jira/scope.js';
 import { ISSUE_KEY_RE, startWebhookServer } from './jira/webhook.js';
 import { BedrockClient } from './llm/bedrock.js';
 import { logger } from './logger.js';
@@ -55,6 +56,9 @@ const llm = llmEnabled
 const jira = jiraEnabled
   ? new JiraClient({ baseUrl: config.JIRA_BASE_URL!, email: config.JIRA_EMAIL!, apiToken: config.JIRA_API_TOKEN! })
   : undefined;
+
+/** 轮询和汇总的范围：原始范围 + 当前监控的 release 子任务（`监控 KEY` 设置，存在 state.json） */
+const scope = () => effectiveScope(config.JIRA_SCOPE_JQL, store.get().release?.key);
 
 /** 每日美元预算：80% / 100% 私信提醒，超出后暂停分析和修复 */
 const budget = createBudget({
@@ -132,7 +136,7 @@ const fixer = llm
 const digest = createDigest({
   store,
   jira,
-  scopeJql: config.JIRA_SCOPE_JQL,
+  scopeJql: scope,
   send: async (text) => {
     await sendText(`${text}\n${budget.todayLine()}`);
   },
@@ -178,6 +182,7 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
       const summary = await analyze(e);
       const gate = fixer
         ? await evaluateAutoFix({
+            assignedToMe: e.issue.fields.assignee?.accountId === store.get().myAccountId,
             triage: summary,
             autoFix: config.AUTO_FIX,
             fix: store.get().issues[e.issue.key]?.fix,
@@ -285,7 +290,7 @@ function setupJira(): string {
   watcher = new JiraWatcher({
     jira,
     store,
-    scopeJql: config.JIRA_SCOPE_JQL,
+    scopeJql: scope,
     ignoreOwn: config.IGNORE_OWN_CHANGES,
     notify: async (t) => {
       await sendText(t);
@@ -324,7 +329,40 @@ function setupJira(): string {
     return watcher?.forceIssue(k) ? `🧠 已排队分析 ${k}，完成后发卡片给你` : `⏳ ${k} 已在队列中`;
   });
 
-  return config.TRIGGER_MODE === 'webhook' ? 'Jira：webhook 推送 + 每 30 分钟兜底轮询' : `Jira：每 ${interval} 分钟轮询`;
+  onCommand(/^(?:watch|监控)\s+(\S+)$/i, '`监控 B2C-4971` 监控这个 release 主任务下的所有子任务', async (raw) => {
+    const key = parseKey(raw);
+    const parent = await jira.getIssue(key);
+    const previous = store.get().release?.key;
+    store.update((s) => {
+      s.release = { key, setAt: new Date().toISOString() };
+    });
+    const added = await watcher!.baselineRelease(key);
+    return [
+      `👀 开始监控 <${jira.issueUrl(key)}|${key}> ${parent.fields.summary}`,
+      `已记下 ${added} 个之前没跟踪的子任务，之后它们有新变化会提醒你（别人的任务只分析、不自动修）。`,
+      previous && previous !== key ? `不再监控上一个 release ${previous}。` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  });
+  onCommand(/^(?:watch|监控)$/i, '`监控` 查看当前监控的 release', async () => {
+    const r = store.get().release;
+    return r
+      ? `👀 正在监控 <${jira.issueUrl(r.key)}|${r.key}>（${new Date(r.setAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })} 设置）。发 \`取消监控\` 停止。`
+      : '现在只监控分配给你的任务。发 `监控 B2C-xxxx` 监控一个 release 主任务下的所有子任务。';
+  });
+  onCommand(/^(?:unwatch|取消监控)$/i, '`取消监控` 只监控分配给你的任务', async () => {
+    const r = store.get().release;
+    if (!r) return '本来就没有监控 release。';
+    store.update((s) => {
+      delete s.release;
+    });
+    return `已取消监控 ${r.key}，之后只监控分配给你的任务。`;
+  });
+
+  const release = store.get().release?.key;
+  const mode = config.TRIGGER_MODE === 'webhook' ? 'Jira：webhook 推送 + 每 30 分钟兜底轮询' : `Jira：每 ${interval} 分钟轮询`;
+  return release ? `${mode}（另监控 release ${release}）` : mode;
 }
 
 async function main(): Promise<void> {

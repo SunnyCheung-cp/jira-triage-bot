@@ -24,6 +24,9 @@ export interface IssueRecord {
   updated: string;
   summary: string;
   lastNotifiedAt?: string;
+  /** 经办人（汇总里标出别人的任务；自动修复只修自己的） */
+  assigneeId?: string;
+  assigneeName?: string;
   /** 'close' 是去掉「关闭」按钮之前的旧记录 */
   decision?: Decision | 'close' | 'pending';
   /** 对应 Slack 卡片位置，M3/M4 用来在线程里更新 */
@@ -69,6 +72,8 @@ export interface State {
   myAccountId?: string;
   digest?: DigestState;
   budget?: BudgetState;
+  /** 当前监控的 release 主任务：它下面的子任务不管分配给谁都会被监控 */
+  release?: { key: string; setAt: string };
   /** 上次成功轮询的开始时间（ISO） */
   lastPollAt?: string;
   issues: Record<string, IssueRecord>;

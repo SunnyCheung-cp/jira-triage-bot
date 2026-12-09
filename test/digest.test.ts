@@ -148,6 +148,18 @@ describe('createDigest', () => {
     assert.equal(t.store.get().digest?.lastSentDate, '2026-12-09');
   });
 
+  it('别人的任务标出经办人', async () => {
+    const t = setup();
+    t.store.update((s) => {
+      s.myAccountId = 'me-1';
+    });
+    t.add('B2C-60', { decision: 'pending', assigneeId: 'alice-1', assigneeName: 'Alice' });
+    t.add('B2C-61', { decision: 'pending', assigneeId: 'me-1', assigneeName: 'Sunny' });
+    await t.digest.sendNow();
+    assert.match(t.sent[0]!, /B2C-60\S* B2C-60 标题（Alice）/);
+    assert.doesNotMatch(t.sent[0]!, /（Sunny）/);
+  });
+
   it('全空时的文案', async () => {
     const t = setup();
     await t.digest.sendNow();

@@ -24,6 +24,7 @@ src/
 ├── queue.ts          # serial queue — one job at a time
 ├── jira/client.ts    # REST v3 (search/jql, issue, changelog, comment, transitions), Basic auth
 ├── jira/changes.ts   # pure: what counts as a meaningful change
+├── jira/scope.ts     # effectiveScope: base JQL OR children of the watched release (`监控 KEY`)
 ├── jira/watcher.ts   # poll loop, baseline, catch-up, triggerIssue(), enqueueJob() (same serial queue)
 ├── jira/webhook.ts   # optional receiver (TRIGGER_MODE=webhook)
 ├── llm/types.ts      # provider-neutral message/tool types (Converse-shaped)

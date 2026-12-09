@@ -552,3 +552,22 @@ describe('resetInterruptedFixes', () => {
     assert.deepEqual(resetInterruptedFixes(store), []);
   });
 });
+
+describe('evaluateAutoFix 经办人', () => {
+  it('不是我的任务只分析不自动修，也不读本地分支', async () => {
+    let gitCalls = 0;
+    const exec: Exec = async () => {
+      gitCalls++;
+      return { code: 0, stdout: 'main\n', stderr: '', timedOut: false };
+    };
+    const triage: TriageSummary = {
+      issueKey: 'B2C-1', title: 't', issueType: 'Bug', priority: 'High', status: 'To Do', trigger: '新评论',
+      symptom: 's', rootCause: 'r', fixPlan: 'f', impact: 'i', recommendation: 'fix', recommendationReason: 'why',
+      effort: 'S', risk: '低', confidence: '高', affectedRepos: ['pathfinder-web'], openQuestions: [],
+    };
+    const r = await evaluateAutoFix({ triage, autoFix: true, bases: {}, workspaceDir: '/tmp', exec, assignedToMe: false });
+    assert.equal(r.ok, false);
+    assert.match(r.ok ? '' : r.reason, /不是你的任务/);
+    assert.equal(gitCalls, 0);
+  });
+});
