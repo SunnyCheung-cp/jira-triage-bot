@@ -88,3 +88,15 @@ export function textToAdf(text: string): AdfNode {
   flush();
   return { type: 'doc', attrs: { version: 1 }, content };
 }
+
+/** ADF 里被 @ 的账号 id（mention 节点的 attrs.id） */
+export function adfMentions(node: AdfNode | string | null | undefined): string[] {
+  if (!node || typeof node === 'string') return [];
+  const ids: string[] = [];
+  const walk = (n: AdfNode) => {
+    if (n.type === 'mention' && typeof n.attrs?.id === 'string') ids.push(n.attrs.id);
+    n.content?.forEach(walk);
+  };
+  walk(node);
+  return ids;
+}

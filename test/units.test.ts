@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { adfToText, textToAdf } from '../src/jira/adf.js';
-import { jiraTime, summarizeTrigger } from '../src/jira/changes.js';
+import { adfMentions, adfToText, textToAdf } from '../src/jira/adf.js';
+import { detectChanges, jiraTime, summarizeTrigger } from '../src/jira/changes.js';
+import type { JiraIssue } from '../src/jira/types.js';
 import { effectiveScope } from '../src/jira/scope.js';
 import type { KnownBlock } from '@slack/types';
 import { startWebhookServer } from '../src/jira/webhook.js';
@@ -40,6 +41,57 @@ describe('textToAdf', () => {
     assert.equal(doc.content?.[0]?.attrs?.level, 3);
     assert.equal(doc.content?.[3]?.content?.length, 2);
     assert.equal(adfToText(doc.content?.[1]), 'The date string\nis invalid.');
+  });
+});
+
+describe('评论里的 @ 和原文', () => {
+  const body = (mentionId: string, text: string) => ({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: mentionId, text: '@x' } }, { type: 'text', text }] }],
+  });
+  const issue = (comments: { id: string; author: string; body: unknown }[]): JiraIssue => ({
+    id: '1',
+    key: 'B2C-1',
+    fields: {
+      summary: 's',
+      created: '2026-12-01T10:00:00.000+0800',
+      updated: '2026-12-09T10:00:00.000+0800',
+      comment: {
+        total: comments.length,
+        comments: comments.map((c) => ({
+          id: c.id,
+          author: { accountId: c.author, displayName: c.author },
+          body: c.body as never,
+          created: '2026-12-09T10:00:00.000+0800',
+          updated: '2026-12-09T10:00:00.000+0800',
+        })),
+      },
+    },
+  });
+
+  it('adfMentions 取出被 @ 的账号', () => {
+    assert.deepEqual(adfMentions(body('me-1', ' 看下')), ['me-1']);
+    assert.deepEqual(adfMentions(null), []);
+  });
+
+  it('评论变化带上 id、全文和是否 @ 我', () => {
+    const long = 'x'.repeat(500);
+    const r = detectChanges({
+      issue: issue([
+        { id: '11', author: 'alice', body: body('me-1', ` ${long}`) },
+        { id: '12', author: 'bob', body: body('carol', ' hi') },
+      ]),
+      changelog: [],
+      lastSeenUpdated: '2026-12-08T10:00:00.000+0800',
+      fallbackSince: '2026-12-08T10:00:00.000+0800',
+      myAccountId: 'me-1',
+    });
+    const [a, b] = r.meaningful;
+    assert.equal(a?.commentId, '11');
+    assert.equal(a?.mentionsMe, true);
+    assert.ok((a?.text ?? '').includes(long));
+    assert.ok((a?.detail.length ?? 0) < 200, 'detail 仍是摘要');
+    assert.equal(b?.mentionsMe, false);
   });
 });
 

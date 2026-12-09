@@ -1,4 +1,4 @@
-import { adfToText, preview } from './adf.js';
+import { adfMentions, adfToText, preview } from './adf.js';
 import type { JiraChangelogEntry, JiraComment, JiraIssue } from './types.js';
 
 /** Jira 时间形如 2026-12-08T10:15:30.123+0800，补上冒号再解析更稳 */
@@ -34,6 +34,10 @@ export interface IssueChange {
   at: string;
   /** 给人看的中文描述 */
   detail: string;
+  /** kind=comment：评论 id（拼评论链接）、纯文本全文、是否 @ 了我 */
+  commentId?: string;
+  text?: string;
+  mentionsMe?: boolean;
 }
 
 export interface DetectInput {
@@ -141,11 +145,15 @@ export function detectChanges(input: DetectInput): DetectResult {
       continue;
     }
     const edited = jiraTime(c.created) <= since;
+    const text = adfToText(c.body);
     result.meaningful.push({
       kind: 'comment',
       by: c.author?.displayName,
       at: c.updated,
-      detail: `${edited ? '编辑了评论' : '新评论'}：${preview(adfToText(c.body))}`,
+      detail: `${edited ? '编辑了评论' : '新评论'}：${preview(text)}`,
+      commentId: c.id,
+      text,
+      mentionsMe: adfMentions(c.body).includes(myAccountId),
     });
   }
 
