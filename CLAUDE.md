@@ -115,7 +115,9 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   move to `In Progress` only when the status category is `new`; (3) autopilot replies that pass `decideAction`;
   (4) PR follow-up: once every PR of a fix is merged and the newest staging tag (`STAGING_TAG_PREFIX`) contains the merge
   commit with CircleCI status `success`, one fixed-template comment (`stagingComment`) plus a move to `In STG` when the
-  status is earlier — only with the autopilot on and a B2C issue, otherwise it becomes a reply draft. Nothing else writes to Jira.
+  status is earlier — only with the autopilot on and a B2C issue, otherwise it becomes a reply draft; (5) the owner clicks
+  「🎫 建单」 on a ticket the assistant drafted (`create_issue` action — from the DM chat, or the owner @-ing the bot with
+  「建单」 / "create ticket" in a channel, `isTicketRequest`): one issue in B2C, parent defaults to the watched release. Nothing else writes to Jira.
 - Budget: every agent run reports usage through `onUsage`; `budget.record` prices it. When
   `blockedReason()` is set, don't start analyses or fixes (reply drafts are allowed). Checks (`tsc` /
   `eslint`) run with `CHECK_ENV_KEYS` only — never pass the bot's env to commands that execute repo code.

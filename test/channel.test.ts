@@ -71,3 +71,11 @@ describe('routeMessage', () => {
     assert.equal(neutralizeBroadcasts('ping <@U1>'), 'ping <@U1>');
   });
 });
+
+describe('isTicketRequest', () => {
+  it('中英文的建单说法', async () => {
+    const { isTicketRequest } = await import('../src/slack/channel.js');
+    for (const t of ['建单', '帮我把这个建单', '提个单', 'create a ticket', 'please create jira issue for this', 'open a ticket']) assert.equal(isTicketRequest(t), true, t);
+    for (const t of ['please help to check this issue', 'is there a ticket?', 'the ticket is created', '单元测试']) assert.equal(isTicketRequest(t), false, t);
+  });
+});

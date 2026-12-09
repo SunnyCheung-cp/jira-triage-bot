@@ -52,3 +52,10 @@ export function neutralizeBroadcasts(text: string, opts: { users?: boolean } = {
   if (opts.users) out = out.replace(/<@([A-Z0-9]+)(\|[^>]*)?>/g, '@$1');
   return out;
 }
+
+/** 频道里 Sunny @ 机器人时，这些说法表示要把讨论建成 Jira 单 */
+const TICKET_REQUEST_RE = /[建开提]个?单|create\s+(?:a\s+)?(?:jira\s+)?(?:ticket|issue)|open\s+(?:a\s+)?(?:jira\s+)?ticket/i;
+
+export function isTicketRequest(text: string): boolean {
+  return TICKET_REQUEST_RE.test(text);
+}

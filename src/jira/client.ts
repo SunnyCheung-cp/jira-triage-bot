@@ -129,6 +129,19 @@ export class JiraClient {
     return { id: res.id };
   }
 
+  /** 建一个任务；description 是 ADF（用 textToAdf 转），返回新任务号 */
+  async createIssue(i: { project: string; issueType: string; summary: string; description: AdfNode; parent?: string }): Promise<string> {
+    const fields = {
+      project: { key: i.project },
+      issuetype: { name: i.issueType },
+      summary: i.summary,
+      description: i.description,
+      ...(i.parent ? { parent: { key: i.parent } } : {}),
+    };
+    const res = await this.post<{ key: string }>('/rest/api/3/issue', { fields });
+    return res.key;
+  }
+
   /** 按目标状态名（不区分大小写）找工作流转换并执行；已经在该状态或没有这条转换时不报错 */
   async transitionTo(
     key: string,

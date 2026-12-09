@@ -31,7 +31,9 @@ import { adfToText } from './jira/adf.js';
 import { createSummaryJob, renderSummary } from './autopilot/summary.js';
 import { sweepCandidates } from './autopilot/sweep.js';
 import { isDueAt, shanghaiDate } from './digest/schedule.js';
-import { fixConfirmBlocks, transitionConfirmBlocks } from './slack/blocks.js';
+import { fixConfirmBlocks, ticketConfirmBlocks, transitionConfirmBlocks } from './slack/blocks.js';
+import type { AssistantAction } from './assistant/assistant.js';
+import { textToAdf } from './jira/adf.js';
 import {
   type MessageRef,
   onCommand,
@@ -40,6 +42,7 @@ import {
   displayName,
   onAssistantFix,
   onBotMentioned,
+  onCreateTicket,
   onOwnerMentioned,
   onSlackDraft,
   permalink,
@@ -66,8 +69,8 @@ import {
   updateNotice,
   updateText,
 } from './slack/app.js';
-import { patchIssue, recordUsage, Store, type AutopilotLogEntry, type SlackDraft, type UsageKind } from './store.js';
-import { answersInThread, MAX_BOT_ANSWERS_PER_THREAD, neutralizeBroadcasts, stripMentions, threadKey } from './slack/channel.js';
+import { patchIssue, recordUsage, Store, type AutopilotLogEntry, type SlackDraft, type TicketDraft, type UsageKind } from './store.js';
+import { answersInThread, isTicketRequest, MAX_BOT_ANSWERS_PER_THREAD, neutralizeBroadcasts, stripMentions, threadKey } from './slack/channel.js';
 
 /** 同事 @ 机器人每天最多回答这么多次（任何人都能 @，别让他们用光你的预算） */
 const MAX_COLLEAGUE_ANSWERS_PER_DAY = 30;
@@ -406,6 +409,64 @@ const autopilotOn = () => config.AUTOPILOT && !store.get().autopilot?.paused;
 const issueTitle = (key: string) => store.get().issues[key]?.summary ?? key;
 const log = (key: string, title: string, kind: AutopilotLogEntry['kind'], text: string, url?: string, ref?: string) =>
   appendLog(store, { at: new Date().toISOString(), key, title, kind, text, ...(url ? { url } : {}), ...(ref ? { ref } : {}) });
+
+/**
+ * 助手提议的动作：每个一条确认消息，发在 thread 里（评论 = 可编辑的回复草稿；修复 / 改状态 / 建单 = 确认按钮）。
+ * 从频道起草的单记下 channelThread，建好后把链接发回那个线程。
+ */
+async function postActions(actions: AssistantAction[], thread: MessageRef, channelThread?: { channel: string; ts: string }): Promise<void> {
+  const ui = replyUiAt(thread.channel, thread.ts);
+  for (const a of actions) {
+    if (a.type === 'create_issue') {
+      const parent = a.parent?.toUpperCase() ?? store.get().release?.key;
+      if (parent && !(ISSUE_KEY_RE.test(parent) && parent.startsWith(`${TICKET_PROJECT}-`))) {
+        await replyInThread(thread, `⚠️ 忽略了一个父任务不对的建单：${a.parent}`);
+        continue;
+      }
+      const id = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const draft: TicketDraft = { issueType: a.issueType, summary: a.summary, description: a.description, ...(parent ? { parent } : {}), ...(channelThread ? { channelThread } : {}), at: new Date().toISOString() };
+      store.update((s) => {
+        const all = (s.ticketDrafts ??= {});
+        all[id] = draft;
+        const ids = Object.keys(all);
+        for (const old of ids.slice(0, Math.max(0, ids.length - 100))) delete all[old];
+      });
+      await postBlocksInThread(thread, `建单？${a.summary}`, ticketConfirmBlocks({ id, ...draft }));
+      continue;
+    }
+    // 模型编的任务号不要进记录
+    const key = a.issueKey.toUpperCase();
+    if (!ISSUE_KEY_RE.test(key)) {
+      await replyInThread(thread, `⚠️ 忽略了一个任务号不对的操作：${a.issueKey}`);
+      continue;
+    }
+    if (a.type === 'comment') await replyFlow.createDraft(key, a.text, ui);
+    else if (a.type === 'fix') await postBlocksInThread(thread, `修复 ${key}？`, fixConfirmBlocks(key, a.reason));
+    else await postBlocksInThread(thread, `把 ${key} 改成 ${a.status}？`, transitionConfirmBlocks(key, a.status));
+  }
+}
+
+/** 助手建单只建在这个项目里 */
+const TICKET_PROJECT = 'B2C';
+
+onCreateTicket(async (id) => {
+  const d = store.get().ticketDrafts?.[id];
+  if (!d) return '这张建单卡已经过期了';
+  if (d.createdKey) return `已经建过了：<${jira?.issueUrl(d.createdKey)}|${d.createdKey}>`;
+  if (!jira) return 'Jira 未启用';
+  const key = await jira.createIssue({ project: TICKET_PROJECT, issueType: d.issueType, summary: d.summary, description: textToAdf(d.description), ...(d.parent ? { parent: d.parent } : {}) });
+  store.update((s) => {
+    if (s.ticketDrafts?.[id]) s.ticketDrafts[id]!.createdKey = key;
+  });
+  const url = jira.issueUrl(key);
+  log(key, d.summary, 'fyi', `按你的确认建了单（${d.issueType}${d.parent ? `，挂在 ${d.parent} 下` : ''}）`, url);
+  if (d.channelThread) {
+    await postInChannelThread(d.channelThread.channel, d.channelThread.ts, `🎫 Created <${url}|${key}>: ${neutralizeBroadcasts(d.summary, { users: true })}`).catch((err: unknown) =>
+      logger.warn({ err }, '建单链接发回频道失败'),
+    );
+  }
+  return `✅ 已建 <${url}|${key}> ${d.summary}`;
+});
 
 /** 修复相关的进度发在这个任务卡片的线程里；没有卡片就发一条新消息 */
 async function sayFix(key: string, text: string): Promise<void> {
@@ -949,18 +1010,7 @@ if (assistant) {
     }
     const { answer, actions } = result;
     await updateText(placeholder, answer);
-    const ui = replyUiAt(channel, threadTs);
-    for (const a of actions) {
-      // 模型编的任务号不要进记录
-      if (!ISSUE_KEY_RE.test(a.issueKey.toUpperCase())) {
-        await replyInThread(thread, `⚠️ 忽略了一个任务号不对的操作：${a.issueKey}`);
-        continue;
-      }
-      const key = a.issueKey.toUpperCase();
-      if (a.type === 'comment') await replyFlow.createDraft(key, a.text, ui);
-      else if (a.type === 'fix') await postBlocksInThread(thread, `修复 ${key}？`, fixConfirmBlocks(key, a.reason));
-      else await postBlocksInThread(thread, `把 ${key} 改成 ${a.status}？`, transitionConfirmBlocks(key, a.status));
-    }
+    await postActions(actions, thread);
   });
 }
 
@@ -1018,15 +1068,35 @@ if (assistant) {
     });
     log(`#${info.name}`, `${from} @ 了你`, 'ask', (draft.understanding || text).slice(0, 120), link, id);
     // 需要动手的（修复 / Jira 评论 / 改状态）照常附确认按钮，发在草稿卡的线程里
-    const ui = replyUiAt(card.channel, card.ts);
-    for (const a of actions) {
-      const key = a.issueKey.toUpperCase();
-      if (!ISSUE_KEY_RE.test(key)) continue;
-      if (a.type === 'comment') await replyFlow.createDraft(key, a.text, ui);
-      else if (a.type === 'fix') await postBlocksInThread(card, `修复 ${key}？`, fixConfirmBlocks(key, a.reason));
-      else await postBlocksInThread(card, `把 ${key} 改成 ${a.status}？`, transitionConfirmBlocks(key, a.status));
-    }
+    await postActions(actions, card, { channel: m.channel, ts: m.threadTs });
   });
+
+  /** Sunny 在频道里 @ 机器人说「建单」：读线程起草，私信里出确认卡，点了才建 */
+  async function draftTicket(m: { channel: string; ts: string; threadTs: string; text: string }): Promise<void> {
+    const blocked = budget.blockedReason();
+    if (blocked) {
+      await sendText(`💰 ${blocked}，没法起草单`);
+      return;
+    }
+    const [info, link, history] = await Promise.all([
+      channelInfo(m.channel),
+      permalink(m.channel, m.ts),
+      m.threadTs !== m.ts ? channelThread(m.channel, m.threadTs, m.ts) : Promise.resolve([]),
+    ]);
+    const where = link ? `<${link}|#${info.name}>` : `#${info.name}`;
+    const root = await sendText(`🎫 正在根据 ${where} 的讨论起草 Jira 单…`);
+    const question = stripMentions(m.text);
+    const keys = [...new Set([...history.map((h) => h.text), question].join('\n').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? [])];
+    let r: Awaited<ReturnType<NonNullable<typeof assistant>["ask"]>>;
+    try {
+      r = await assistant!.ask({ question, history, issueKeys: keys, mode: 'ticket' });
+    } catch (err) {
+      await updateText(root, `❌ 起草单失败：${String(err).slice(0, 300)}`);
+      return;
+    }
+    await updateText(root, `🎫 ${where}：${r.answer}`);
+    await postActions(r.actions.filter((a) => a.type === 'create_issue'), root, { channel: m.channel, ts: m.threadTs });
+  }
 
   onBotMentioned(async (m) => {
     const key = threadKey(m.channel, m.threadTs);
@@ -1035,6 +1105,8 @@ if (assistant) {
     if (answeredMentions.has(mention)) return;
     answeredMentions.add(mention);
     if (answeredMentions.size > 500) answeredMentions.delete(answeredMentions.values().next().value!);
+    // 只有 Sunny 能让机器人建单；不占同事的回答次数
+    if (m.user === config.SLACK_OWNER_USER_ID && isTicketRequest(stripMentions(m.text))) return draftTicket(m);
     const info = await channelInfo(m.channel);
     // 和别的公司共享的频道（Slack Connect）不回答，也不占当天的次数
     if (info.extShared) {

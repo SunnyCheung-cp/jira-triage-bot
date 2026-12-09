@@ -15,6 +15,7 @@ import {
   slackDraftBlocks,
   slackDraftEditView,
   ASSISTANT_TRANSITION_ACTION,
+  CREATE_TICKET_ACTION,
   AUTOPILOT_OPTION_ACTION,
   decisionBlocks,
   type DecisionCard,
@@ -768,3 +769,38 @@ slackApp.action<BlockAction<ButtonAction>>(ASSISTANT_TRANSITION_ACTION, async ({
   await client.chat.update({ channel, ts, text: result, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: result } }] });
 });
 
+
+// ---- 助手起草的 Jira 单：「🎫 建单」 ----
+let ticketHandler: ((id: string) => Promise<string>) | undefined;
+
+export function onCreateTicket(fn: (id: string) => Promise<string>): void {
+  ticketHandler = fn;
+}
+
+slackApp.action<BlockAction<ButtonAction>>(CREATE_TICKET_ACTION, async ({ ack, body, action, client }) => {
+  await ack();
+  const channel = body.channel?.id;
+  const ts = body.message?.ts;
+  if (!channel || !ts) return;
+  if (body.user.id !== config.SLACK_OWNER_USER_ID) {
+    await client.chat.postEphemeral({ channel, user: body.user.id, text: '只有这个机器人的主人可以做决定。' });
+    return;
+  }
+  let id: string;
+  try {
+    id = (JSON.parse(action.value ?? '{}') as { id?: string }).id ?? '';
+    if (!id) throw new Error('empty');
+  } catch {
+    logger.error({ value: action.value }, '建单按钮 value 解析失败');
+    return;
+  }
+  // 先把按钮去掉，防止重复点击
+  await client.chat.update({ channel, ts, text: '⏳ 正在建单…', blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: '⏳ 正在建单…' }] }] });
+  let result: string;
+  try {
+    result = ticketHandler ? await ticketHandler(id) : 'Jira 未启用';
+  } catch (err) {
+    result = `❌ 建单失败：${String(err).slice(0, 300)}`;
+  }
+  await client.chat.update({ channel, ts, text: result, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: result } }] });
+});

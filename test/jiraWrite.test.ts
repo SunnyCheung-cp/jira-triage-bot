@@ -59,3 +59,38 @@ describe('Jira 写操作', () => {
     assert.equal(before, after, 'should not POST transitions when skipped');
   });
 });
+
+describe('createIssue', () => {
+  it('发 project / 类型 / 标题 / ADF 描述 / parent，返回新任务号', async () => {
+    const sent: { url: string; method?: string; body?: unknown }[] = [];
+    const fetchImpl = (async (url: URL, init?: RequestInit) => {
+      sent.push({ url: url.pathname, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return new Response(JSON.stringify({ id: '10', key: 'B2C-9001' }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+    const jira = new JiraClient({ baseUrl: 'https://j', email: 'a', apiToken: 't', fetchImpl });
+    const { textToAdf } = await import('../src/jira/adf.js');
+    const key = await jira.createIssue({ project: 'B2C', issueType: 'Bug', summary: 'X missing', description: textToAdf('Steps:\n- open'), parent: 'B2C-4971' });
+    assert.equal(key, 'B2C-9001');
+    assert.equal(sent[0]!.url, '/rest/api/3/issue');
+    assert.equal(sent[0]!.method, 'POST');
+    const f = (sent[0]!.body as { fields: Record<string, unknown> }).fields;
+    assert.deepEqual(f.project, { key: 'B2C' });
+    assert.deepEqual(f.issuetype, { name: 'Bug' });
+    assert.equal(f.summary, 'X missing');
+    assert.deepEqual(f.parent, { key: 'B2C-4971' });
+    assert.equal((f.description as { version: number; type: string }).version, 1);
+    assert.equal((f.description as { type: string }).type, 'doc');
+  });
+
+  it('没有 parent 时不带这个字段', async () => {
+    let body: { fields: Record<string, unknown> } | undefined;
+    const fetchImpl = (async (_u: URL, init?: RequestInit) => {
+      body = JSON.parse(String(init!.body));
+      return new Response(JSON.stringify({ key: 'B2C-1' }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+    const jira = new JiraClient({ baseUrl: 'https://j', email: 'a', apiToken: 't', fetchImpl });
+    const { textToAdf } = await import('../src/jira/adf.js');
+    await jira.createIssue({ project: 'B2C', issueType: 'Task', summary: 's', description: textToAdf('d') });
+    assert.ok(!('parent' in body!.fields));
+  });
+});

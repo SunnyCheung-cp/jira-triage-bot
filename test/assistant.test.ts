@@ -155,3 +155,28 @@ describe('colleagueTools 只能看到 B2C', () => {
     await assert.rejects(t.run('jira_issue', { key: 'B2C-5' }), /只能查 B2C/);
   });
 });
+
+describe('建单', () => {
+  it('助手可以提议建单（只是提议）', async () => {
+    const action = { type: 'create_issue', issueType: 'Bug', summary: 'Stage 2 needs a manual refresh', description: 'Steps:\n- open stage 2' };
+    const t = setup([[use('submit_answer', { answer: '起草好了', actions: [action] })]]);
+    const r = await t.assistant.ask({ question: '把这个讨论建成单', history: [{ role: 'user', text: 'Prakhar: should refresh?' }], issueKeys: [], mode: 'ticket' });
+    assert.deepEqual(r.actions, [action]);
+    assert.match(t.llm.requests[0]!.system, /建单/);
+  });
+
+  it('类型只能是 B2C 有的几种', async () => {
+    const t = setup([
+      [use('submit_answer', { answer: 'x', actions: [{ type: 'create_issue', issueType: 'Epic', summary: 's', description: 'd' }] })],
+      [use('submit_answer', { answer: 'x' })],
+    ]);
+    const r = await t.assistant.ask({ question: 'q', history: [], issueKeys: [] });
+    assert.deepEqual(r.actions, []);
+  });
+
+  it('同事模式丢掉建单', async () => {
+    const t = setup([[use('submit_answer', { answer: 'x', actions: [{ type: 'create_issue', issueType: 'Bug', summary: 's', description: 'd' }] })]]);
+    const r = await t.assistant.ask({ question: 'q', history: [], issueKeys: [], mode: 'colleague' });
+    assert.deepEqual(r.actions, []);
+  });
+});

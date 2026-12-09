@@ -339,3 +339,18 @@ describe('Slack blocks', () => {
     assert.throws(() => replyEditView('B2C-1', '1.2', 'x'.repeat(3001)), /太长/);
   });
 });
+
+describe('建单确认卡', () => {
+  it('显示类型、标题、父任务和描述；按钮带确认框，value 只有草稿 id', async () => {
+    const { ticketConfirmBlocks, CREATE_TICKET_ACTION } = await import('../src/slack/blocks.js');
+    const blocks = ticketConfirmBlocks({ id: 't1', issueType: 'Bug', summary: 'Stage <2>', description: 'Steps', parent: 'B2C-4971' });
+    const text = JSON.stringify(blocks);
+    assert.match(text, /Bug/);
+    assert.match(text, /Stage &lt;2&gt;/);
+    assert.match(text, /B2C-4971/);
+    const actions = blocks.find((b) => b.type === 'actions') as { elements: { action_id: string; value: string; confirm?: unknown }[] };
+    const btn = actions.elements.find((e) => e.action_id === CREATE_TICKET_ACTION)!;
+    assert.deepEqual(JSON.parse(btn.value), { id: 't1' });
+    assert.ok(btn.confirm);
+  });
+});

@@ -6,10 +6,20 @@ import type { LlmClient, ToolSpec, Usage } from '../llm/types.js';
 import type { Store } from '../store.js';
 import { assistantTools, colleagueTools } from './tools.js';
 
+/** 建单能选的类型（B2C 项目里有的；Epic / Sub-task 不让助手建） */
+export const TICKET_TYPES = ['Bug', 'Task', 'Story', 'Improvement'] as const;
+
 const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('comment'), issueKey: z.string().min(1), text: z.string().min(1) }),
   z.object({ type: z.literal('transition'), issueKey: z.string().min(1), status: z.string().min(1) }),
   z.object({ type: z.literal('fix'), issueKey: z.string().min(1), reason: z.string().optional() }),
+  z.object({
+    type: z.literal('create_issue'),
+    issueType: z.enum(TICKET_TYPES),
+    summary: z.string().min(1).max(250),
+    description: z.string().min(1),
+    parent: z.string().optional(),
+  }),
 ]);
 export type AssistantAction = z.infer<typeof actionSchema>;
 
@@ -22,7 +32,7 @@ const answerSchema = z.object({
 export const SUBMIT_ANSWER_TOOL: ToolSpec = {
   name: 'submit_answer',
   description:
-    '给出最终回答。answer 用中文、Slack mrkdwn。想发 Jira 评论、改状态或修复代码时放进 actions，机器人会给确认按钮，点了才执行；不要在 answer 里说"已经发了 / 已经改了"。',
+    '给出最终回答。answer 用中文、Slack mrkdwn。想发 Jira 评论、改状态、修复代码或建单时放进 actions，机器人会给确认按钮，点了才执行；不要在 answer 里说"已经发了 / 已经改了"。',
   inputSchema: {
     type: 'object',
     properties: {
@@ -33,13 +43,17 @@ export const SUBMIT_ANSWER_TOOL: ToolSpec = {
         items: {
           type: 'object',
           properties: {
-            type: { type: 'string', enum: ['comment', 'transition', 'fix'] },
-            issueKey: { type: 'string' },
+            type: { type: 'string', enum: ['comment', 'transition', 'fix', 'create_issue'] },
+            issueKey: { type: 'string', description: 'comment / transition / fix 必填' },
             text: { type: 'string', description: 'type=comment：要发的英文评论全文' },
             status: { type: 'string', description: 'type=transition：目标状态名，如 In Progress' },
             reason: { type: 'string', description: 'type=fix：一句中文说明要怎么修' },
+            issueType: { type: 'string', enum: [...TICKET_TYPES], description: 'type=create_issue：任务类型' },
+            summary: { type: 'string', description: 'type=create_issue：英文标题，一行' },
+            description: { type: 'string', description: 'type=create_issue：英文描述（背景、复现步骤、期望 / 实际），可以用 - 列表' },
+            parent: { type: 'string', description: 'type=create_issue：父任务号；不填默认挂在当前监控的 release 下' },
           },
-          required: ['type', 'issueKey'],
+          required: ['type'],
         },
       },
     },
@@ -61,8 +75,8 @@ export interface AssistantOptions {
   onUsage?: (usage: Usage) => void;
 }
 
-/** chat：Sunny 私信问你；draft：频道里有人 @ Sunny，帮他理解并起草回复；colleague：同事 @ 机器人提问 */
-export type AskMode = 'chat' | 'draft' | 'colleague';
+/** chat：Sunny 私信问你；draft：频道里有人 @ Sunny，帮他理解并起草回复；colleague：同事 @ 机器人提问；ticket：Sunny 在频道里让你把讨论建成单 */
+export type AskMode = 'chat' | 'draft' | 'colleague' | 'ticket';
 
 const MODE_PROMPT: Record<AskMode, string> = {
   chat: '',
@@ -72,6 +86,11 @@ const MODE_PROMPT: Record<AskMode, string> = {
 - slack_reply：替 Sunny 起草一条回复，用和原消息相同的语言，口吻是 Sunny 本人，简短、直接；涉及承诺时间或答应改需求时写得保守，留给 Sunny 改。
 - 如果需要动手（修某个任务、发 Jira 评论、改状态），照常放进 actions。`,
   colleague: '',
+  ticket: `## 这次的任务：建单
+Sunny 在频道里 @ 你，让你把这个线程里的讨论建成 Jira 单。先读线程（上面的消息）和相关 Jira / 代码，然后：
+- actions 里放一个 { type: 'create_issue', issueType, summary, description }：英文；Bug 写清背景、复现步骤、期望 / 实际，其它类型写清要做什么和验收标准。线程里没提到的细节不要编，写 "TBD"。
+- 查到已经有一样的单时，不要建，在 answer 里给出那个任务号。
+- answer：中文一两句说明你打算建什么单。`,
 };
 
 export interface AskInput {
@@ -89,6 +108,7 @@ const SYSTEM = `你是 Sunny（前端工程师）在 Slack 私信里的 Jira 助
 - 需要事实时先用工具查（jira_issue / jira_search / release_board / local_records），不要凭记忆编。查不到就直说。
 - 涉及代码原因时可以用读代码的工具，引用 仓库/文件:行号。
 - 你没有任何写权限。要发 Jira 评论、改状态或修复代码，放进 submit_answer 的 actions，Sunny 点确认后机器人才会执行；回答里不要声称已经做了。
+- Sunny 让你建单时，在 actions 里加 { type: 'create_issue', issueType, summary, description }（英文），点确认后才会建。
 - 找到了明确的修复方案时，在 actions 里加 { type: 'fix', issueKey, reason }：Sunny 点「修复」后，机器人会在独立的 worktree 里改代码、跑检查、开 PR 并回复 Jira。不要只告诉他"你自己改"。
 - 评论用英文，按下面的回复规范写（以 Sunny 本人的名义发出）。
 - 最后一定调用 submit_answer。`;

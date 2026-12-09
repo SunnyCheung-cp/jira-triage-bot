@@ -138,6 +138,49 @@ export function fixConfirmBlocks(issueKey: string, reason?: string): KnownBlock[
   ];
 }
 
+/** 助手起草的 Jira 单：点了才建 */
+export const CREATE_TICKET_ACTION = 'create_ticket';
+
+export interface TicketView {
+  id: string;
+  issueType: string;
+  summary: string;
+  description: string;
+  parent?: string;
+}
+
+export function ticketConfirmBlocks(t: TicketView): KnownBlock[] {
+  const quote = (x: string) => `>${escapeText(x).replace(/\n/g, '\n>')}`;
+  return [
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: clip(`🎫 *建单？* ${escapeText(t.issueType)}${t.parent ? ` · 挂在 ${escapeText(t.parent)} 下` : ''}\n*${escapeText(t.summary)}*\n${quote(t.description.slice(0, 2000))}`),
+      },
+    },
+    {
+      type: 'actions',
+      block_id: 'create_ticket',
+      elements: [
+        {
+          type: 'button',
+          action_id: CREATE_TICKET_ACTION,
+          text: { type: 'plain_text', text: '🎫 建单' },
+          style: 'primary',
+          value: JSON.stringify({ id: t.id }),
+          confirm: {
+            title: { type: 'plain_text', text: '建单？' },
+            text: { type: 'mrkdwn', text: `会以你的身份在 Jira 建这个 ${escapeText(t.issueType)}。` },
+            confirm: { type: 'plain_text', text: '建单' },
+            deny: { type: 'plain_text', text: '取消' },
+          },
+        },
+      ],
+    },
+  ];
+}
+
 /** 助手提议改状态时的确认按钮 */
 export const ASSISTANT_TRANSITION_ACTION = 'assistant_transition';
 

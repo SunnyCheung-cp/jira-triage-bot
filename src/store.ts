@@ -89,6 +89,17 @@ export interface SlackDraft {
   ignoredAt?: string;
 }
 
+export interface TicketDraft {
+  issueType: string;
+  summary: string;
+  description: string;
+  parent?: string;
+  /** 从频道线程起草的：建好后把链接发回这里 */
+  channelThread?: { channel: string; ts: string };
+  createdKey?: string;
+  at: string;
+}
+
 export interface AutopilotLogEntry {
   at: string;
   key: string;
@@ -140,6 +151,8 @@ export interface State {
   budget?: BudgetState;
   /** 频道里有人 @ 你时起草的回复，键是 `频道:消息ts` */
   slackDrafts?: Record<string, SlackDraft>;
+  /** 助手起草、等你点「🎫 建单」的 Jira 单 */
+  ticketDrafts?: Record<string, TicketDraft>;
   /** 同事 @ 机器人：今天回答了几次 */
   colleagueDaily?: { date: string; count: number };
   /** 机器人在每个频道线程里主动回答的次数（防刷屏），键是 `频道:线程ts` */
