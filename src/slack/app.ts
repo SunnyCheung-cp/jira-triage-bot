@@ -20,6 +20,7 @@ import {
   NUDGE_ACTION,
   PLAN_ACTIONS,
   DEVLOG_ACTIONS,
+  DEPLOY_ACTIONS,
   DEVLOG_EDIT_VIEW,
   devlogEditView,
   PLAN_FEEDBACK_VIEW,
@@ -1073,3 +1074,45 @@ slackApp.view(DEVLOG_EDIT_VIEW, async ({ ack, body, view }) => {
   await ack();
   await devlogHandlers?.save(view.private_metadata, text).catch((err: unknown) => logger.error({ err }, '保存日报失败'));
 });
+
+// ---- 部署卡上的按钮 ----
+let deployHandler: ((id: string, action: keyof typeof DEPLOY_ACTIONS) => Promise<string>) | undefined;
+
+export function onDeploy(fn: (id: string, action: keyof typeof DEPLOY_ACTIONS) => Promise<string>): void {
+  deployHandler = fn;
+}
+
+for (const [name, actionId] of Object.entries(DEPLOY_ACTIONS) as [keyof typeof DEPLOY_ACTIONS, string][]) {
+  slackApp.action<BlockAction<ButtonAction>>(actionId, async ({ ack, body, action, client }) => {
+    await ack();
+    const channel = body.channel?.id;
+    const ts = body.message?.ts;
+    if (!channel || !ts) return;
+    if (body.user.id !== config.SLACK_OWNER_USER_ID) {
+      await client.chat.postEphemeral({ channel, user: body.user.id, text: '只有这个机器人的主人可以部署。' });
+      return;
+    }
+    let id = '';
+    try {
+      id = (JSON.parse(action.value ?? '{}') as { id?: string }).id ?? '';
+    } catch {
+      /* 下面统一处理 */
+    }
+    if (!id) return;
+    let result: string;
+    try {
+      result = deployHandler ? await deployHandler(id, name) : '部署功能没启用';
+    } catch (err) {
+      logger.error({ err, id, name }, '处理部署按钮出错');
+      result = `❌ 出错了：${String(err).slice(0, 300)}`;
+    }
+    // 按钮行换成结果（防止重复点击）
+    const original = (body.message?.blocks ?? []) as KnownBlock[];
+    await client.chat.update({
+      channel,
+      ts,
+      text: result,
+      blocks: original.map((b) => (b.type === 'actions' && b.block_id === 'deploy' ? { type: 'context', elements: [{ type: 'mrkdwn', text: `${action.text?.text ?? ''} · ${result}` }] } : b)),
+    });
+  });
+}

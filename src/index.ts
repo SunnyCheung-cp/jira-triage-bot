@@ -37,6 +37,11 @@ import { buildBrief } from './fix/brief.js';
 import { planReasons } from './fix/plan.js';
 import { buildTodo, nudgeText, waitingOn } from './release/todo.js';
 import { collectCommits, draftDevlog, scheduleAt, toSlackText } from './devlog/devlog.js';
+import { DEPLOY_REPOS, deployStatus, type DeployRepo } from './deploy/deploy.js';
+import { createDeployFlow } from './deploy/flow.js';
+import { runPrechecks } from './deploy/prechecks.js';
+import { deployEnv } from './deploy/run.js';
+import { circleciLog, explainDeployFailure } from './deploy/circleci.js';
 import { appendLearnedRules, editsSince, MIN_EDITS_TO_LEARN, proposeRules, recordSend } from './learn/learn.js';
 import type { AssistantAction } from './assistant/assistant.js';
 import { textToAdf } from './jira/adf.js';
@@ -53,6 +58,7 @@ import {
   onNudge,
   onPlan,
   onDevlog,
+  onDeploy,
   findChannelId,
   postToChannel,
   scheduleToChannel,
@@ -638,6 +644,54 @@ onDevlog({
     await devlogCard(date);
     return undefined;
   },
+});
+
+// ---- 部署：dev / staging 打 tag（你点了按钮才打）；生产环境永远手动 ----
+const fetchText = async (url: string) => {
+  const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(20_000) });
+  return { status: r.status, text: await r.text() };
+};
+const fetchJson = async (url: string, headers: Record<string, string> = {}) => {
+  const r = await fetch(url, { headers: { Accept: 'application/json', ...headers }, signal: AbortSignal.timeout(30_000) });
+  if (!r.ok) throw new Error(`${r.status} ${url.replace(/\?.*$/, '')}`);
+  return r.json() as Promise<unknown>;
+};
+
+/** 能部署的仓库：认识 GitHub 地址、配了 release 分支（FIX_BASE_<REPO>） */
+const deployRepos = (): DeployRepo[] =>
+  Object.entries(DEPLOY_REPOS).flatMap(([repo, c]) => {
+    const slug = repoSlugs.get(repo);
+    const branch = fixBases[repo];
+    return slug && branch ? [{ repo, slug, branch, ...c }] : [];
+  });
+
+const deployFlow = createDeployFlow({
+  store,
+  repos: deployRepos,
+  status: (r) => deployStatus(realExec, r, config.WORKSPACE_DIR),
+  precheck: (env, targets, prev) => runPrechecks({ exec: realExec, gh: realExec, workspaceDir: config.WORKSPACE_DIR, worktreesDir: join(dataDir, 'worktrees') }, env, targets, prev),
+  deployEnv: (env, targets, say) =>
+    deployEnv(
+      { gh: realExec, cwd: config.WORKSPACE_DIR, fetchText, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => new Date(), say, ciLog: (u) => circleciLog(fetchJson, config.CIRCLECI_TOKEN, u) },
+      env,
+      targets,
+      shanghaiDate(new Date()),
+    ),
+  ...(llm ? { explain: (f) => explainDeployFailure({ llm, model: currentModel('analysis'), repo: f.repo, env: f.env, reason: f.reason, log: f.log ?? '', onUsage: track('analysis') }) } : {}),
+  ui: {
+    card: (text, blocks) => sendBlocks(text, blocks),
+    block: (thread, text, blocks) => postBlocksInThread(thread, text, blocks),
+    say: (thread, text) => replyInThread(thread, text),
+  },
+  ...(jira ? { jira } : {}),
+  log: (key, title, kind, text, url) => log(key, title, kind, text, url),
+  date: () => shanghaiDate(new Date()),
+});
+onDeploy((id, action) => deployFlow.act(id, action));
+
+onCommand(/^(?:deploy|部署)$/i, '`部署` 看 release 分支有没有没部署的提交，发部署卡（dev / staging；生产环境永远手动）', async () => {
+  if (!deployRepos().length) return '还不能部署：要配好 FIX_BASE_<REPO>（release 分支），并且能读到仓库的 GitHub 地址';
+  return (await deployFlow.ask(true)) ?? '';
 });
 
 onCommand(/^(?:devlog|日报)$/i, '`日报` 立即起草今天的日报（工作日 18:00 也会自动起草）', async () => (await draftTodayDevlog(shanghaiDate(new Date()))) ?? '');
@@ -1425,6 +1479,8 @@ const summaryJob = createSummaryJob({
     await sendText(text);
     // 12:00 / 18:00 总结后：等别人回复超过 2 天的单，附「📤 追问」按钮
     await sendTodo({ staleOnly: true }).catch((err: unknown) => logger.warn({ err }, '发久等的待跟进失败'));
+    // release 分支上有没部署的提交：问一次要不要部署（同一组分支头只问一次）
+    if (deployRepos().length) await deployFlow.ask(false).catch((err: unknown) => logger.warn({ err }, '检查部署状态失败'));
   },
   issueUrl: (k) => jira?.issueUrl(k) ?? k,
   isOpen: (e) => {

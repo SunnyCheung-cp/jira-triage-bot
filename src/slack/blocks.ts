@@ -366,6 +366,121 @@ export function devlogEditView(date: string, text: string): ModalView {
   };
 }
 
+/** 部署：dev / staging 靠打 tag；生产环境永远手动 */
+export const DEPLOY_ACTIONS = {
+  both: 'deploy_both',
+  dev: 'deploy_dev',
+  skip: 'deploy_skip',
+  promote: 'deploy_promote',
+  go: 'deploy_go',
+  retry: 'deploy_retry',
+  stop: 'deploy_stop',
+  markStg: 'deploy_mark_stg',
+} as const;
+
+export interface DeployLine {
+  repo: string;
+  branch: string;
+  /** 落后几个提交 */
+  dev: number;
+  staging: number;
+  keys: string[];
+  stagingTag?: string;
+}
+
+const deployBtn = (id: string, action: string, text: string, primary = false) => ({
+  type: 'button' as const,
+  action_id: action,
+  text: { type: 'plain_text' as const, text },
+  value: JSON.stringify({ id }),
+  ...(primary ? { style: 'primary' as const } : {}),
+});
+
+export function deployCardBlocks(id: string, lines: DeployLine[]): KnownBlock[] {
+  const rows = lines.map(
+    (l) =>
+      `• *${escapeText(l.repo)}* \`${escapeText(l.branch)}\` — dev 落后 ${l.dev} 个提交 · staging 落后 ${l.staging} 个提交${l.stagingTag ? `（上次 \`${escapeText(l.stagingTag)}\`）` : ''}${l.keys.length ? `\n  带上：${l.keys.map(escapeText).join('、')}` : ''}`,
+  );
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`🚀 *要部署吗？*\n${rows.join('\n')}`) } },
+    { type: 'context', elements: [{ type: 'mrkdwn', text: '先预检（typecheck / ESLint / 两个仓库的 env），再打 tag、等 CircleCI、冒烟检查。生产环境不会动，永远手动。' }] },
+    {
+      type: 'actions',
+      block_id: 'deploy',
+      elements: [
+        {
+          ...deployBtn(id, DEPLOY_ACTIONS.both, '🚀 dev + staging', true),
+          confirm: {
+            title: { type: 'plain_text', text: '部署 dev 和 staging？' },
+            text: { type: 'mrkdwn', text: '会以你的 GitHub 账号在 release 分支上打 dev 和 staging 的 tag。' },
+            confirm: { type: 'plain_text', text: '部署' },
+            deny: { type: 'plain_text', text: '取消' },
+          },
+        },
+        deployBtn(id, DEPLOY_ACTIONS.dev, '🧪 只发 dev'),
+        deployBtn(id, DEPLOY_ACTIONS.skip, '不发'),
+      ],
+    },
+  ];
+}
+
+/** 预检有问题：列出来，你决定继续还是停 */
+export function deployPrecheckBlocks(id: string, env: string, problems: string[], notes: string[]): KnownBlock[] {
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`⚠️ *${escapeText(env)} 预检有问题*\n${problems.map((p) => `• ${escapeText(p)}`).join('\n')}`) } },
+    ...(notes.length ? [{ type: 'context' as const, elements: [{ type: 'mrkdwn' as const, text: clip(notes.join(' · '), 2000) }] }] : []),
+    { type: 'actions', block_id: 'deploy', elements: [deployBtn(id, DEPLOY_ACTIONS.go, '继续部署'), deployBtn(id, DEPLOY_ACTIONS.stop, '🛑 停止')] },
+  ];
+}
+
+export function deployFailureBlocks(id: string, f: { env: string; repo: string; tag?: string; reason: string; url?: string; explanation?: string }): KnownBlock[] {
+  const lines = [
+    `❌ *${escapeText(f.env)} 部署没成功* · ${escapeText(f.repo)}${f.tag ? ` \`${escapeText(f.tag)}\`` : ''}`,
+    escapeText(f.reason),
+    ...(f.explanation ? [`*AI 看了日志：* ${escapeText(f.explanation)}`] : []),
+    ...(f.url ? [`<${f.url}|CircleCI job>`] : []),
+  ];
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: clip(lines.join('\n')) } },
+    { type: 'actions', block_id: 'deploy', elements: [deployBtn(id, DEPLOY_ACTIONS.retry, '🔁 重试（打新 tag）'), deployBtn(id, DEPLOY_ACTIONS.stop, '🛑 停止')] },
+  ];
+}
+
+/** 只发了 dev：问要不要推到 staging */
+export function deployPromoteBlocks(id: string, tags: string[]): KnownBlock[] {
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: `✅ *dev 部署好了*（${tags.map((t) => `\`${escapeText(t)}\``).join('、')}）。要推到 staging 吗？` } },
+    { type: 'actions', block_id: 'deploy', elements: [deployBtn(id, DEPLOY_ACTIONS.promote, '⬆️ 推到 staging', true), deployBtn(id, DEPLOY_ACTIONS.stop, '先不了')] },
+  ];
+}
+
+/** staging 部署好了：这次带上的、还在 STG 之前的单 */
+export function deployMarkStgBlocks(id: string, tags: string[], issues: { key: string; title: string; status: string; url: string }[]): KnownBlock[] {
+  const head = `✅ *staging 部署好了*（${tags.map((t) => `\`${escapeText(t)}\``).join('、')}）`;
+  if (!issues.length) return [{ type: 'section', text: { type: 'mrkdwn', text: `${head}\n这次带上的单都已经是 In STG 或之后了。` } }];
+  return [
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: clip(`${head}\n这次带上的单还没到 In STG：\n${issues.map((i) => `• <${i.url}|${i.key}> ${escapeText(i.title)} — ${escapeText(i.status)}`).join('\n')}`) },
+    },
+    {
+      type: 'actions',
+      block_id: 'deploy',
+      elements: [
+        {
+          ...deployBtn(id, DEPLOY_ACTIONS.markStg, `🔄 ${issues.length} 个改成 In STG`, true),
+          confirm: {
+            title: { type: 'plain_text', text: '改成 In STG？' },
+            text: { type: 'mrkdwn', text: `会以你的身份把这 ${issues.length} 个单改成 In STG。` },
+            confirm: { type: 'plain_text', text: '改' },
+            deny: { type: 'plain_text', text: '取消' },
+          },
+        },
+      ],
+    },
+  ];
+}
+
 /** 助手提议改状态时的确认按钮 */
 export const ASSISTANT_TRANSITION_ACTION = 'assistant_transition';
 

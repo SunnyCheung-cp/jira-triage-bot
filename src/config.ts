@@ -68,6 +68,8 @@ const schema = z.object({
   FIX_REVIEW: boolean(true),
   /** 日报发到的频道（机器人要在里面）；空 = 不起草日报 */
   DEVLOG_CHANNEL: z.string().default('dev-log-sunny'),
+  /** CircleCI 个人 token（只读）：部署失败时读失败步骤的日志让 AI 解释；不填就只给 job 链接 */
+  CIRCLECI_TOKEN: z.string().optional(),
   /** 单次修复的上限：轮数、累计输入 token */
   FIX_MAX_TURNS: z.coerce.number().int().min(3).max(100).default(40),
   FIX_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(3_000_000),

@@ -27,6 +27,7 @@ src/
 ├── notify/notice.ts  # routeChange (notice vs analyze), notice lines, thread continuation, latest activity
 ├── release/board.ts  # release board text grouped by workflow status
 ├── release/todo.ts   # my follow-up list (decide / waiting on others / fixing / deferred / mine) + nudge text
+├── deploy/*.ts       # deploy cards: status vs tags (deploy.ts), prechecks (env via S3, typecheck, ESLint), tag → CircleCI → smoke (run.ts), flow + cards (flow.ts), CircleCI log + AI explanation
 ├── devlog/devlog.ts  # daily devlog: collect today's commits / PRs / Jira / bot log (read-only), draft, Markdown → mrkdwn
 ├── learn/learn.ts    # edit log (AI draft vs sent), rule proposals, append to the jira-reply skill
 ├── followup/*.ts     # PR follow-up: gh reads (gh.ts), loop (followup.ts), review-feedback agent (agent.ts)
@@ -140,7 +141,7 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   status is earlier — only with the autopilot on and a B2C issue, otherwise it becomes a reply draft; (4b) choosing an
   option on a plan card moves a `new`-category issue to `In Progress`; (5) the owner clicks
   「🎫 建单」 on a ticket the assistant drafted (`create_issue` action — from the DM chat, or the owner @-ing the bot with
-  「建单」 / "create ticket" in a channel, `isTicketRequest`): one issue in B2C, parent defaults to the watched release. Nothing else writes to Jira.
+  「建单」 / "create ticket" in a channel, `isTicketRequest`): one issue in B2C, parent defaults to the watched release. (6) the owner clicks 「🔄 N 个改成 In STG」 on a staging deploy result card. Nothing else writes to Jira.
 - Budget: every agent run reports usage through `onUsage`; `budget.record` prices it. When
   `blockedReason()` is set, don't start analyses or fixes (reply drafts are allowed). Checks (`tsc` /
   `eslint`) run with `CHECK_ENV_KEYS` only — never pass the bot's env to commands that execute repo code.
@@ -151,6 +152,11 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   (`editLog`); the model gets no tools, and needs `MIN_EDITS_TO_LEARN` edited drafts since the last proposal.
 - User-facing Slack text is Chinese; code, comments for APIs and commits are English-or-Chinese as
   already used in the file.
+- Deploy (`deploy/*`): the bot only creates `dev-*` / `staging-*` tags (GitHub API `git/refs`, never a local tag, never
+  `prod-*`) on the release branch head (`FIX_BASE_<REPO>`) after the owner clicks a deploy card button. Prechecks run in
+  a detached worktree; CircleCI statuses only count if updated after the tag was created; failures stop and ask
+  (retry = a new tag on the same commit). After staging, issues from the commits that are still before In STG are listed
+  and only moved when the owner clicks. Production is always deployed by hand.
 - Devlog (`DEVLOG_CHANNEL`): weekdays 18:00 the bot drafts `devlog/<date>.md` and DMs a card; it only posts to the
   channel (as the bot, scheduled 18:30 or now) after the owner clicks. The old `com.careertakes.devlog` launchd job is
   disabled so there is one draft a day.
