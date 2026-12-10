@@ -46,6 +46,9 @@ src/
 ├── fix/exec.ts       # execFile wrapper with timeouts (no shell)
 ├── fix/git.ts        # worktree / branch / push helpers
 ├── fix/checks.ts     # typecheck baseline vs after, ESLint on changed files
+├── fix/plan.ts       # planReasons: when to show a plan card before fixing
+├── fix/brief.ts      # hand-off brief for fixing it yourself (code links, Claude Code starter line)
+├── fix/review.ts     # AI review of the worktree diff before the PR (team /review checklist)
 ├── fix/prompts.ts    # fix prompts, submit_fix schema, PR body
 ├── fix/pipeline.ts   # worktree → agent → checks → commit → push → PR → Jira comment; resetInterruptedFixes
 ├── budget/pricing.ts # $/MTok per model family, costUsd, MODEL_PRICES parsing
@@ -102,6 +105,17 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   (no local branch is created or deleted in the main checkout); checks must pass, then it pushes with
   `HEAD:refs/heads/<that branch>` (fast-forward only) and answers on the PR with `gh pr comment`. At most
   `MAX_FOLLOWUP_ROUNDS` rounds per PR, then new feedback goes to the owner.
+- Before any fix (auto or owner-requested), `planReasons` (`fix/plan.ts`) decides whether to ask first: ≥ 2 `fixOptions`,
+  effort ≥ M, risk ≥ 中, several repos or `sensitive` → a plan card (`planCardBlocks`). Choosing an option fixes with that
+  option (`fixer.fix(key, ui, { plan })`, no gate) and moves a `new`-category issue to `In Progress`; 「💬 写意见」 re-runs
+  the analysis with the feedback; 「🙋 我自己修」 sends the hand-off brief.
+- Hand-off brief (`fix/brief.ts`, no model call) → `data/briefs/<KEY>.md` + the thread. For issues with a brief, follow-up
+  looks for the owner's own `fix/<KEY>-*` PR (`findOwnerPr`) and adopts it as `fix.adopted`: merge / STG are followed as
+  usual, but review feedback is only forwarded — the bot never pushes to the owner's branch.
+- AI review before the PR (`fix/review.ts`, `FIX_REVIEW`): the analysis model (not the fix model) gets read-only tools, the
+  worktree diff, the analysis / chosen plan and `<WORKSPACE_DIR>/.claude/commands/review.md`. Critical / Important findings
+  go back to the fix agent, at most `MAX_REVIEW_FIXES` rounds; still failing → no commit, no push, no PR, fix `failed`
+  (worktree kept) plus a brief and a retry button. A passing review adds `## AI review` to the PR body.
 - Auto-fix needs the gate to pass (`fix/gate.ts`: recommendation fix, confidence 高, effort S, risk 低, one repo in
   `REPO_CHECKS`, local branch == base, assigned to me, no running / pr_opened / failed record). With the autopilot on
   (`AUTOPILOT=true`, default) the judge decides when to try a fix and the gate is the only switch; `AUTO_FIX` only
@@ -120,7 +134,8 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   move to `In Progress` only when the status category is `new`; (3) autopilot replies that pass `decideAction`;
   (4) PR follow-up: once every PR of a fix is merged and the newest staging tag (`STAGING_TAG_PREFIX`) contains the merge
   commit with CircleCI status `success` and the issue is still before In STG, one fixed-template comment (`stagingComment`) plus a move to `In STG` when the
-  status is earlier — only with the autopilot on and a B2C issue, otherwise it becomes a reply draft; (5) the owner clicks
+  status is earlier — only with the autopilot on and a B2C issue, otherwise it becomes a reply draft; (4b) choosing an
+  option on a plan card moves a `new`-category issue to `In Progress`; (5) the owner clicks
   「🎫 建单」 on a ticket the assistant drafted (`create_issue` action — from the DM chat, or the owner @-ing the bot with
   「建单」 / "create ticket" in a channel, `isTicketRequest`): one issue in B2C, parent defaults to the watched release. Nothing else writes to Jira.
 - Budget: every agent run reports usage through `onUsage`; `budget.record` prices it. When

@@ -194,3 +194,10 @@ export async function pushBranch(exec: Exec, wtDir: string, branch: string): Pro
 export async function diffStat(exec: Exec, wtDir: string, base: string): Promise<string> {
   return git(exec, wtDir, ['diff', '--stat', `origin/${base}...HEAD`]);
 }
+
+/** worktree 里还没提交的改动（含新文件），给 AI 审查看 */
+export async function worktreeDiff(exec: Exec, wtDir: string): Promise<string> {
+  // intent-to-add：新文件也出现在 diff 里（只改 worktree 自己的 index）
+  await git(exec, wtDir, ['add', '-A', '-N']);
+  return git(exec, wtDir, ['diff', 'HEAD']);
+}

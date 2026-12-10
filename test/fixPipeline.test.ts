@@ -69,6 +69,8 @@ interface SetupOpts {
   fix?: FixRecord;
   /** false 时不写 .gitignore（node_modules 会出现在改动里） */
   gitignore?: boolean;
+  /** 有就开启 AI 审查：审查员的脚本 */
+  review?: ContentBlock[][];
 }
 
 const EDIT_AND_SUBMIT: ContentBlock[][] = [
@@ -164,6 +166,7 @@ async function setup(o: SetupOpts = {}) {
   };
 
   const llm = new ScriptedLlm(o.script ?? EDIT_AND_SUBMIT.map((t) => structuredClone(t)));
+  const reviewLlm = o.review ? new ScriptedLlm(o.review) : undefined;
   const says: string[] = [];
   const ui: FixUi = {
     say: async (t) => {
@@ -185,6 +188,7 @@ async function setup(o: SetupOpts = {}) {
     exec,
     gh,
     onUsage: (u) => usages.push(u),
+    ...(reviewLlm ? { reviewer: { llm: reviewLlm, model: 'reviewer-model', checklist: async () => 'TEAM-CHECKLIST' } } : {}),
   });
 
   const comments = () => fake.issues.get(KEY)!.issue.fields.comment!.comments;
@@ -194,7 +198,7 @@ async function setup(o: SetupOpts = {}) {
     (await sh(root, '--git-dir', remote, 'for-each-ref', '--format=%(refname:short)', 'refs/heads')).split('\n').filter(Boolean);
   const wtDir = join(worktreesDir, KEY, REPO);
   const cleanup = () => rmSync(root, { recursive: true, force: true });
-  return { usages, root, remote, repo, store, llm, says, ui, fixer, ghCalls, comments, status, fix, remoteBranches, wtDir, cleanup, tsc: () => tscCalls, lintCalls, repo2, remote2, worktreesDir };
+  return { reviewLlm, usages, root, remote, repo, store, llm, says, ui, fixer, ghCalls, comments, status, fix, remoteBranches, wtDir, cleanup, tsc: () => tscCalls, lintCalls, repo2, remote2, worktreesDir };
 }
 
 describe('createFixer', () => {
@@ -557,6 +561,76 @@ describe('createFixer', () => {
       assert.ok(t.says.at(-1)!.includes(PR_URL));
       assert.deepEqual(t.fix()?.prUrls, [PR_URL]);
       assert.deepEqual(t.fix()?.pushedRepos, [REPO, REPO2]);
+    } finally {
+      t.cleanup();
+    }
+  });
+});
+
+describe('AI 审查', () => {
+  const pass = (summary = 'Looks good.') => [use('submit_review', { summary, findings: [] })];
+  const bad = (issue: string) => [use('submit_review', { summary: 'Problems.', findings: [{ severity: 'Important', file: `${REPO}/src/a.ts:1`, issue, fix: 'use 3' }, { severity: 'Minor', issue: 'naming' }] })];
+  const FIX_AGAIN: ContentBlock[][] = [
+    [use('edit_file', { path: `${REPO}/src/a.ts`, old: 'export const a = 2;', new: 'export const a = 3;' })],
+    [use('submit_fix', { summary: 'Use 3.', commit_subject: 'use 3 in countdown', slug: 'x', qa_notes: ['Open on iOS'] })],
+  ];
+
+  it('第一轮就通过：审查员看到 diff 和团队清单，PR 描述带 AI review', async () => {
+    const t = await setup({ review: [pass()] });
+    try {
+      await t.fixer.fix(KEY, t.ui);
+      assert.equal(t.fix()?.status, 'pr_opened');
+      const prompt = JSON.stringify(t.reviewLlm!.requests[0]!.messages[0]);
+      assert.match(prompt, /export const a = 2/);
+      assert.match(prompt, /TEAM-CHECKLIST/);
+      assert.equal(t.reviewLlm!.requests[0]!.model, 'reviewer-model');
+      const body = t.ghCalls.find((c) => c.args[1] === 'create')!.args.at(-1)!;
+      assert.match(body, /## AI review\n- Passed on the first round/);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('有 Important 问题：交回修复 Agent 改，再审通过才开 PR', async () => {
+    const t = await setup({ script: [...EDIT_AND_SUBMIT.map((x) => structuredClone(x)), ...FIX_AGAIN], review: [bad('should be 3'), pass()] });
+    try {
+      await t.fixer.fix(KEY, t.ui);
+      assert.equal(t.fix()?.status, 'pr_opened');
+      assert.match(JSON.stringify(t.llm.requests[2]!.messages[0]), /should be 3/, '第二次修复的提示里有审查意见');
+      assert.doesNotMatch(JSON.stringify(t.llm.requests[2]!.messages[0]), /naming/, 'Minor 不交回去');
+      const body = t.ghCalls.find((c) => c.args[1] === 'create')!.args.at(-1)!;
+      assert.match(body, /2 rounds; 1 findings fixed/);
+      assert.match(body, /Minor, not changed: naming/);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('改了两轮还不过：不开 PR、不 push，记成失败并保留 worktree', async () => {
+    const again = [
+      [use('edit_file', { path: `${REPO}/src/a.ts`, old: 'export const a = 3;', new: 'export const a = 4;' })],
+      [use('submit_fix', { summary: 's', commit_subject: 'c', slug: 'x', qa_notes: [] })],
+    ];
+    const t = await setup({ script: [...EDIT_AND_SUBMIT.map((x) => structuredClone(x)), ...FIX_AGAIN, ...again], review: [bad('one'), bad('two'), bad('three')] });
+    try {
+      await t.fixer.fix(KEY, t.ui);
+      assert.equal(t.fix()?.status, 'failed');
+      assert.match(t.fix()!.error!, /AI 审查/);
+      assert.match(t.fix()!.error!, /three/);
+      assert.equal(t.ghCalls.length, 0);
+      assert.deepEqual(await t.remoteBranches(), ['main', 'release/x']);
+      assert.ok(existsSync(t.wtDir), 'worktree 留着，你可以接着改');
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('选了方案时，修复提示里写明这个方案', async () => {
+    const t = await setup({ review: [pass()] });
+    try {
+      await t.fixer.fix(KEY, t.ui, { plan: { title: 'Mobile only', approach: 'show X at once on the sheet', files: [], tradeoffs: '', recommended: true } });
+      assert.match(JSON.stringify(t.llm.requests[0]!.messages[0]), /Chosen approach: Mobile only — show X at once on the sheet/);
+      assert.match(JSON.stringify(t.reviewLlm!.requests[0]!.messages[0]), /Planned fix: Mobile only/);
     } finally {
       t.cleanup();
     }

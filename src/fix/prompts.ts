@@ -1,5 +1,5 @@
 import type { ToolSpec } from '../llm/types.js';
-import type { TriageSummary } from '../types.js';
+import type { FixOption, TriageSummary } from '../types.js';
 
 /** 修复 Agent 的结束工具 */
 export const SUBMIT_FIX_TOOL: ToolSpec = {
@@ -92,13 +92,14 @@ export function fixSystemPrompt(rules: FixRules[]): string {
   ].join('\n');
 }
 
-export function fixPrompt(t: TriageSummary, report: string, repos: string[], retry?: string): string {
+export function fixPrompt(t: TriageSummary, report: string, repos: string[], retry?: string, plan?: FixOption, review?: string): string {
   const lines = [
     `Jira issue: ${t.issueKey} — ${t.title}`,
     `Repositories (directories in the workspace root): ${repos.join(', ')}`,
     `Symptom: ${t.symptom}`,
     `Root cause: ${t.rootCause}`,
     `Fix plan: ${t.fixPlan}`,
+    ...(plan ? [`Chosen approach: ${plan.title} — ${plan.approach}${plan.files.length ? ` (files: ${plan.files.join(', ')})` : ''}. Implement this approach, not another one.`] : []),
     `Impact: ${t.impact}`,
     ...(t.openQuestions.length ? [`Open questions: ${t.openQuestions.join('; ')}`] : []),
     '',
@@ -113,6 +114,14 @@ export function fixPrompt(t: TriageSummary, report: string, repos: string[], ret
       'The worktree still contains the previous changes. Fix the problems, run run_checks, then submit_fix.',
     );
   }
+  if (review) {
+    lines.push(
+      '',
+      '## Code review',
+      `A reviewer found these problems in your current changes:\n${clip(review, 6_000)}`,
+      'The worktree still contains your changes. Address each point (or keep the code if a point is wrong, and say why in summary), run run_checks, then submit_fix.',
+    );
+  }
   return lines.join('\n');
 }
 
@@ -122,6 +131,8 @@ export interface PrBodyInput {
   qaNotes: string[];
   baselineErrors: number;
   afterErrors: number;
+  /** 「## AI review」一节（开了 AI 审查时） */
+  review?: string;
 }
 
 export function prBody(b: PrBodyInput, related: string[] = []): string {
@@ -130,6 +141,7 @@ export function prBody(b: PrBodyInput, related: string[] = []): string {
     `## Jira\n${b.issueUrl}`,
     `## QA notes\n${b.qaNotes.length ? b.qaNotes.map((n) => `- ${n}`).join('\n') : '- None'}`,
     `## Checks\n- Typecheck errors: baseline ${b.baselineErrors} → now ${b.afterErrors}\n- ESLint: no errors in changed files`,
+    ...(b.review ? [b.review] : []),
   ];
   if (related.length) parts.push(`## Related PRs\n${related.map((u) => `- ${u}`).join('\n')}`);
   return stripAttribution(parts.join('\n\n'));

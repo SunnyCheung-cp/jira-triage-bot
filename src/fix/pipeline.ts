@@ -8,6 +8,7 @@ import type { LlmClient, Usage } from '../llm/types.js';
 import { logger } from '../logger.js';
 import type { ReplyFlow, ReplyUi } from '../reply/flow.js';
 import type { FixRecord, IssueRecord, Store } from '../store.js';
+import type { FixOption } from '../types.js';
 import { compareChecks, runLint, runTypecheck, type TypecheckBaseline } from './checks.js';
 import { realExec, type Exec } from './exec.js';
 import {
@@ -21,7 +22,9 @@ import {
   remoteFixBranches,
   removeWorktree,
   slugify,
+  worktreeDiff,
 } from './git.js';
+import { blockingFindings, formatFindings, reviewChanges, reviewSection } from './review.js';
 import { fixPrompt, fixSystemPrompt, parseSubmitFix, prBody, stripAttribution, SUBMIT_FIX_TOOL, type SubmitFix } from './prompts.js';
 import { REPO_CHECKS } from './repos.js';
 
@@ -51,7 +54,12 @@ export interface FixerOptions {
   readReport?: (f: string) => Promise<string>;
   /** 每次修复 Agent 运行结束后报告 token 用量（重试那次也算） */
   onUsage?: (usage: Usage) => void;
+  /** 开 PR 前的 AI 审查（另一个模型）；不给就不审 */
+  reviewer?: { llm: LlmClient; model: string; checklist: () => Promise<string> };
 }
+
+/** 按审查意见最多改几轮；还不过就不开 PR */
+export const MAX_REVIEW_FIXES = 2;
 
 interface CheckRun {
   ok: boolean;
@@ -106,7 +114,7 @@ export function resetInterruptedFixes(store: Store): string[] {
   return keys;
 }
 
-export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi): Promise<void> } {
+export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi, opts?: { plan?: FixOption }): Promise<void> } {
   const exec = o.exec ?? realExec;
   const gh = o.gh ?? realExec;
   const readReport = o.readReport ?? ((f: string) => readFile(f, 'utf8'));
@@ -143,7 +151,8 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi)
     }
   }
 
-  async function fix(key: string, ui: FixUi): Promise<void> {
+  async function fix(key: string, ui: FixUi, opts: { plan?: FixOption } = {}): Promise<void> {
+    const plan = opts.plan;
     const rec = o.store.get().issues[key];
     const triage = rec?.triage;
     if (!triage) {
@@ -257,13 +266,13 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi)
       );
       const system = fixSystemPrompt(rules);
       const report = triage.reportFile ? await readReport(triage.reportFile).catch(() => '') : '';
-      const runOnce = async (retry?: string): Promise<SubmitFix> =>
+      const runOnce = async (retry?: string, review?: string): Promise<SubmitFix> =>
         (
           await runAgent({
             llm: o.llm,
             model: o.model,
             system,
-            prompt: fixPrompt(triage, report, repos, retry),
+            prompt: fixPrompt(triage, report, repos, retry, plan, review),
             tools,
             finish: { spec: SUBMIT_FIX_TOOL, parse: parseSubmitFix },
             limits: o.limits,
@@ -286,6 +295,33 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi)
         if (!checks.ok) throw new Error(`重试一次后仍未通过检查：\n${checks.summary}`);
       }
       done.push('检查通过');
+
+      // AI 审查：另一个模型按团队清单看 diff；Critical / Important 交回去改，最多 MAX_REVIEW_FIXES 轮
+      let reviewNote: string | undefined;
+      if (o.reviewer) {
+        const checklist = await o.reviewer.checklist().catch(() => '');
+        const minor = new Set<string>();
+        let fixed = 0;
+        for (let round = 1; ; round++) {
+          step = 'AI 审查';
+          const diff = (await Promise.all(repos.map(async (r) => worktreeDiff(exec, wt(r))))).join('\n');
+          const review = await reviewChanges({ llm: o.reviewer.llm, model: o.reviewer.model, root, diff, triage, ...(plan ? { plan } : {}), checklist, onUsage: o.onUsage });
+          for (const f of review.findings) if (f.severity === 'Minor') minor.add(f.issue);
+          const bad = blockingFindings(review.findings);
+          if (!bad.length) {
+            reviewNote = reviewSection({ rounds: round, fixed, minor: [...minor] });
+            done.push(`AI 审查通过（第 ${round} 轮）`);
+            break;
+          }
+          if (round > MAX_REVIEW_FIXES) throw new Error(`改了 ${MAX_REVIEW_FIXES} 轮仍有问题，没开 PR：\n${formatFindings(bad)}`);
+          step = '修复 Agent（按审查意见）';
+          submit = await runOnce(undefined, formatFindings(bad));
+          fixed += bad.length;
+          step = '检查';
+          checks = await checkAll();
+          if (!checks.ok) throw new Error(`按审查意见改完后未通过检查：\n${checks.summary}`);
+        }
+      }
 
       step = '提交';
       const title = stripAttribution(`fix: ${submit.commitSubject} [${key}]`);
@@ -319,6 +355,7 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi)
         qaNotes: submit.qaNotes,
         baselineErrors: baseline[repo]!.total,
         afterErrors: checks.after[repo] ?? baseline[repo]!.total,
+        ...(reviewNote ? { review: reviewNote } : {}),
       });
       for (const repo of changed) {
         const args = ['pr', 'create', '--base', base[repo]!, '--head', branch, '--title', title, '--body', prBody(bodyFor(repo))];

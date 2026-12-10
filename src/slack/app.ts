@@ -18,6 +18,9 @@ import {
   CREATE_TICKET_ACTION,
   LEARN_ACTIONS,
   NUDGE_ACTION,
+  PLAN_ACTIONS,
+  PLAN_FEEDBACK_VIEW,
+  planFeedbackView,
   AUTOPILOT_OPTION_ACTION,
   decisionBlocks,
   type DecisionCard,
@@ -885,4 +888,88 @@ slackApp.action<BlockAction<ButtonAction>>({ action_id: /^demo_/ }, async ({ ack
   await ack();
   const channel = body.channel?.id;
   if (channel) await client.chat.postEphemeral({ channel, user: body.user.id, text: '这是演示卡片，按钮不会执行任何操作。' });
+});
+
+// ---- 方案卡：选方案 / 写意见 / 我自己修 ----
+export interface PlanHandlers {
+  /** 按第 index 个方案修；返回显示在卡片上的结果 */
+  choose(issueKey: string, index: number, card: MessageRef, thread: MessageRef): Promise<string>;
+  /** 带着你的意见重新出方案 */
+  feedback(issueKey: string, text: string, card: MessageRef, thread: MessageRef): Promise<string>;
+  /** 你自己修：发交接简报 */
+  self(issueKey: string, card: MessageRef, thread: MessageRef): Promise<string>;
+}
+let planHandlers: PlanHandlers | undefined;
+
+export function onPlan(h: PlanHandlers): void {
+  planHandlers = h;
+}
+
+/** 方案卡上的按钮行换成一行结果（防止重复点击） */
+async function markPlanCard(client: ButtonArgs['client'], channel: string, ts: string, original: KnownBlock[], text: string): Promise<void> {
+  await client.chat.update({
+    channel,
+    ts,
+    text,
+    blocks: original.map((b) => (b.type === 'actions' && b.block_id === 'plan_card' ? { type: 'context', elements: [{ type: 'mrkdwn', text }] } : b)),
+  });
+}
+
+const runPlan = async (run: () => Promise<string>): Promise<string> => {
+  try {
+    return planHandlers ? await run() : '方案功能没启用';
+  } catch (err) {
+    logger.error({ err }, '处理方案卡出错');
+    return `❌ 出错了：${String(err).slice(0, 300)}`;
+  }
+};
+
+slackApp.action<BlockAction<ButtonAction>>({ action_id: new RegExp(`^${PLAN_ACTIONS.option}_`) }, async ({ ack, body, action, client }) => {
+  await ack();
+  const ctx = await checkButton({ body, action, client }, 'plan');
+  if (!ctx) return;
+  const index = Number((JSON.parse(action.value ?? '{}') as OptionValue).index);
+  await markPlanCard(client, ctx.channel, ctx.ts, ctx.original, `⏳ 你选了方案 ${index + 1}…`);
+  const card = { channel: ctx.channel, ts: ctx.ts };
+  const result = await runPlan(() => planHandlers!.choose(ctx.issueKey, index, card, { channel: ctx.channel, ts: ctx.threadTs }));
+  await markPlanCard(client, ctx.channel, ctx.ts, ctx.original, `✅ 方案 ${index + 1} · ${result}`);
+});
+
+slackApp.action<BlockAction<ButtonAction>>(PLAN_ACTIONS.self, async ({ ack, body, action, client }) => {
+  await ack();
+  const ctx = await checkButton({ body, action, client }, 'plan_self');
+  if (!ctx) return;
+  await markPlanCard(client, ctx.channel, ctx.ts, ctx.original, '⏳ 正在准备交接简报…');
+  const card = { channel: ctx.channel, ts: ctx.ts };
+  const result = await runPlan(() => planHandlers!.self(ctx.issueKey, card, { channel: ctx.channel, ts: ctx.threadTs }));
+  await markPlanCard(client, ctx.channel, ctx.ts, ctx.original, `🙋 你自己修 · ${result}`);
+});
+
+slackApp.action<BlockAction<ButtonAction>>(PLAN_ACTIONS.feedback, async ({ ack, body, action, client }) => {
+  await ack();
+  const ctx = await checkButton({ body, action, client }, 'plan_feedback');
+  if (!ctx) return;
+  await client.views.open({ trigger_id: body.trigger_id, view: planFeedbackView(ctx.issueKey, ctx.ts) });
+});
+
+slackApp.view(PLAN_FEEDBACK_VIEW, async ({ ack, body, view, client }) => {
+  if (body.user.id !== config.SLACK_OWNER_USER_ID) {
+    await ack({ response_action: 'errors', errors: { feedback: '只有这个机器人的主人可以写意见。' } });
+    return;
+  }
+  const text = view.state.values.feedback?.text?.value?.trim() ?? '';
+  if (!text) {
+    await ack({ response_action: 'errors', errors: { feedback: '写点意见再提交' } });
+    return;
+  }
+  await ack();
+  const { issueKey, ts } = JSON.parse(view.private_metadata) as { issueKey: string; ts: string };
+  const channel = await ownerDm();
+  const msg = await client.conversations.history({ channel, latest: ts, inclusive: true, limit: 1 }).catch(() => undefined);
+  const original = ((msg?.messages?.[0]?.ts === ts ? msg.messages[0].blocks : undefined) ?? []) as KnownBlock[];
+  const threadTs = (msg?.messages?.[0]?.thread_ts as string | undefined) ?? ts;
+  const card = { channel, ts };
+  if (original.length) await markPlanCard(client, channel, ts, original, `💬 你的意见：${text.slice(0, 200)} · 正在重新出方案…`);
+  const result = await runPlan(() => planHandlers!.feedback(issueKey, text, card, { channel, ts: threadTs }));
+  if (original.length) await markPlanCard(client, channel, ts, original, `💬 你的意见：${text.slice(0, 200)} · ${result}`);
 });

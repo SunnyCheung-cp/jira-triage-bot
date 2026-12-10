@@ -278,3 +278,25 @@ describe('stagingComment', () => {
     assert.equal(decideAction(plan, ctx).action, 'reply', '承诺规则不会拦下这条');
   });
 });
+
+describe('findOwnerPr（接回你自己开的 PR）', () => {
+  it('找你开的、分支是 fix/<KEY>- 的 PR（没关掉的）', async () => {
+    const { findOwnerPr } = await import('../src/followup/gh.js');
+    const { gh, calls } = fakeGh([
+      ['pr list', [
+        { url: 'https://github.com/o/r/pull/9', headRefName: 'feature/B2C-12-other', state: 'OPEN' },
+        { url: 'https://github.com/o/r/pull/8', headRefName: 'fix/b2c-1-x', state: 'CLOSED' },
+        { url: 'https://github.com/o/r/pull/7', headRefName: 'fix/B2C-1-mobile-x', state: 'OPEN' },
+      ]],
+    ]);
+    assert.deepEqual(await findOwnerPr(gh, 'o/r', 'B2C-1', '/ws'), { url: 'https://github.com/o/r/pull/7', branch: 'fix/B2C-1-mobile-x' });
+    assert.deepEqual(calls[0]!.slice(0, 4), ['pr', 'list', '--repo', 'o/r']);
+    assert.ok(calls[0]!.includes('@me'));
+  });
+
+  it('B2C-1 不会匹配到 B2C-12 的分支；没找到返回 undefined', async () => {
+    const { findOwnerPr } = await import('../src/followup/gh.js');
+    const { gh } = fakeGh([['pr list', [{ url: 'https://github.com/o/r/pull/9', headRefName: 'fix/B2C-12-x', state: 'OPEN' }]]]);
+    assert.equal(await findOwnerPr(gh, 'o/r', 'B2C-1', '/ws'), undefined);
+  });
+});

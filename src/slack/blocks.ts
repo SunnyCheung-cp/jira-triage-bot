@@ -2,7 +2,7 @@ import type { KnownBlock, ModalView } from '@slack/types';
 import { REPLY_KIND_LABEL } from '../reply/draft.js';
 import type { JudgePlan } from '../autopilot/policy.js';
 import type { ReplyDraftRecord, SlackDraft } from '../store.js';
-import { DECISION_LABEL, type Decision, type TriageSummary } from '../types.js';
+import { DECISION_LABEL, type Decision, type FixOption, type TriageSummary } from '../types.js';
 
 export const ACTION_IDS: Record<Decision, string> = {
   fix: 'triage_fix',
@@ -231,6 +231,65 @@ export function todoNudgeBlocks(items: { key: string; title: string; url: string
     });
   });
   return blocks;
+}
+
+/** 修之前的方案卡：选一个方案就按它修；也可以写意见重新出方案，或者自己修（给交接简报） */
+export const PLAN_ACTIONS = { option: 'plan_option', feedback: 'plan_feedback', self: 'plan_self' } as const;
+export const PLAN_FEEDBACK_VIEW = 'plan_feedback_view';
+
+export interface PlanCard {
+  issueKey: string;
+  title: string;
+  url: string;
+  /** 为什么要先问你（planReasons） */
+  reasons: string[];
+  options: FixOption[];
+}
+
+export function planCardBlocks(p: PlanCard): KnownBlock[] {
+  const lines = p.options.map(
+    (o, i) =>
+      `*${i + 1}. ${escapeText(o.title)}*${o.recommended ? ' ⭐ 推荐' : ''}\n${escapeText(o.approach)}${o.tradeoffs ? `\n_${escapeText(o.tradeoffs)}_` : ''}${o.files.length ? `\n\`${o.files.map(escapeText).join('` `')}\`` : ''}`,
+  );
+  const issueValue = (index: number) => JSON.stringify({ issueKey: p.issueKey, index } satisfies OptionValue);
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`🧭 *<${p.url}|${p.issueKey}>* ${escapeText(p.title)}\n修之前先选方案（${escapeText(p.reasons.join(' · '))}）`) } },
+    { type: 'section', text: { type: 'mrkdwn', text: clip(lines.join('\n\n')) } },
+    {
+      type: 'actions',
+      block_id: 'plan_card',
+      elements: [
+        ...p.options.slice(0, 3).map((o, i) => ({
+          type: 'button' as const,
+          action_id: `${PLAN_ACTIONS.option}_${i}`,
+          text: { type: 'plain_text' as const, text: `🛠 按方案 ${i + 1} 修`.slice(0, 70) },
+          value: issueValue(i),
+          ...(o.recommended ? { style: 'primary' as const } : {}),
+        })),
+        { type: 'button', action_id: PLAN_ACTIONS.feedback, text: { type: 'plain_text', text: '💬 写意见' }, value: issueValue(-1) },
+        { type: 'button', action_id: PLAN_ACTIONS.self, text: { type: 'plain_text', text: '🙋 我自己修' }, value: issueValue(-1) },
+      ],
+    },
+  ];
+}
+
+export function planFeedbackView(issueKey: string, ts: string): ModalView {
+  return {
+    type: 'modal',
+    callback_id: PLAN_FEEDBACK_VIEW,
+    private_metadata: JSON.stringify({ issueKey, ts }),
+    title: { type: 'plain_text', text: `方案意见 ${issueKey}`.slice(0, 24) },
+    submit: { type: 'plain_text', text: '重新出方案' },
+    close: { type: 'plain_text', text: '取消' },
+    blocks: [
+      {
+        type: 'input',
+        block_id: 'feedback',
+        label: { type: 'plain_text', text: '对方案的意见（例如：桌面端不要动、先确认 PM 的需求）' },
+        element: { type: 'plain_text_input', action_id: 'text', multiline: true, max_length: 2000 },
+      },
+    ],
+  };
 }
 
 /** 助手提议改状态时的确认按钮 */

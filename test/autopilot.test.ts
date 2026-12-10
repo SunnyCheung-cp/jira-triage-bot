@@ -241,6 +241,7 @@ describe('sweepCandidates', () => {
         'B2C-4': { updated: 'x', summary: 's', pendingDecision: { plan: plan({}), channel: 'D', ts: '1' } },
         'B2C-5': { updated: 'x', summary: 's', fix: { status: 'pr_opened' as const, repos: [], at: 'x' } },
         'B2C-6': { updated: 'x', summary: 's', decision: 'defer' as const },
+        'B2C-10': { updated: 'x', summary: 's', plan: { options: [], channel: 'D', ts: '1' } },
       },
     };
     const keys = sweepCandidates(state, [
@@ -252,6 +253,7 @@ describe('sweepCandidates', () => {
       issue('B2C-6'),
       issue('B2C-7', { mine: false }),
       issue('B2C-8', { done: true }),
+      issue('B2C-10'),
     ]).map((i) => i.key);
     assert.deepEqual(keys, ['B2C-1', 'B2C-3']);
   });

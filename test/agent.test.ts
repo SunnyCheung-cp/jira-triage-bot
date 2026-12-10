@@ -639,3 +639,21 @@ describe('submit_triage 涉及仓库', () => {
     assert.deepEqual(summary.affectedRepos, []);
   });
 });
+
+describe('submit_triage 方案列表', () => {
+  it('fix_options 和 sensitive 映射到分析结果', async () => {
+    const root = makeWorkspace();
+    const reports = mkdtempSync(join(tmpdir(), 'reports-'));
+    const fake = new FakeJira();
+    fake.addIssue('B2C-9', { summary: 's' });
+    const options = [
+      { title: 'Mobile only', approach: 'show X at once on the sheet', files: ['web-a/src/a.ts'], tradeoffs: 'small', recommended: true },
+      { title: 'Drop delay', approach: 'remove payment_history from delay', files: ['web-a/src/b.ts'], tradeoffs: 'changes desktop', recommended: false },
+    ];
+    const llm = new ScriptedLlm([[use('submit_triage', { ...SUBMISSION, fix_options: options, sensitive: true })]]);
+    const analyze = createAnalyzer({ llm, model: 'm', workspaceDir: root, reportsDir: reports, displayBaseDir: reports, limits: { maxTurns: 5, maxInputTokens: 1e9, maxTokensPerTurn: 1000 } });
+    const s = await analyze({ issue: fake.issues.get('B2C-9')!.issue, url: 'u', changes: [], source: 'manual' });
+    assert.deepEqual(s.fixOptions, options);
+    assert.equal(s.sensitive, true);
+  });
+});

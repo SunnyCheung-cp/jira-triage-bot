@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
@@ -32,7 +32,9 @@ import { createSummaryJob, renderSummary } from './autopilot/summary.js';
 import { sweepCandidates } from './autopilot/sweep.js';
 import { isWeeklyDue, renderWeekly } from './autopilot/weekly.js';
 import { isDueAt, shanghaiDate } from './digest/schedule.js';
-import { fixConfirmBlocks, learnProposalBlocks, ticketConfirmBlocks, todoNudgeBlocks, transitionConfirmBlocks } from './slack/blocks.js';
+import { fixConfirmBlocks, learnProposalBlocks, planCardBlocks, ticketConfirmBlocks, todoNudgeBlocks, transitionConfirmBlocks } from './slack/blocks.js';
+import { buildBrief } from './fix/brief.js';
+import { planReasons } from './fix/plan.js';
 import { buildTodo, nudgeText, waitingOn } from './release/todo.js';
 import { appendLearnedRules, editsSince, MIN_EDITS_TO_LEARN, proposeRules, recordSend } from './learn/learn.js';
 import type { AssistantAction } from './assistant/assistant.js';
@@ -48,6 +50,7 @@ import {
   onCreateTicket,
   onLearnProposal,
   onNudge,
+  onPlan,
   sendBlocks,
   onOwnerMentioned,
   onSlackDraft,
@@ -81,10 +84,11 @@ import { answersInThread, isTicketRequest, MAX_BOT_ANSWERS_PER_THREAD, neutraliz
 /** 同事 @ 机器人每天最多回答这么多次（任何人都能 @，别让他们用光你的预算） */
 const MAX_COLLEAGUE_ANSWERS_PER_DAY = 30;
 import type { Usage } from './llm/types.js';
-import type { Decision } from './types.js';
+import type { Decision, FixOption, TriageSummary } from './types.js';
 import { createAnalyzer } from './triage/analyze.js';
 import { createFollowupFixer } from './followup/agent.js';
 import { createFollowup, MAX_FOLLOWUP_ROUNDS, stagingComment } from './followup/followup.js';
+import { findOwnerPr } from './followup/gh.js';
 import { STAGING_TAG_PREFIX } from './fix/repos.js';
 
 const dataDir = resolve(config.DATA_DIR);
@@ -200,6 +204,9 @@ const fixer = fixLlm
         maxTokensPerTurn: 16_000,
       },
       onUsage: track('fix'),
+      ...(llm && config.FIX_REVIEW
+        ? { reviewer: { llm, model: currentModel('analysis'), checklist: () => readFile(join(config.WORKSPACE_DIR, '.claude', 'commands', 'review.md'), 'utf8') } }
+        : {}),
     })
   : undefined;
 
@@ -604,6 +611,13 @@ const followup =
         workspaceDir: config.WORKSPACE_DIR,
         stagingPrefix: (repo) => STAGING_TAG_PREFIX[repo],
         async onFeedback(key, pr, items) {
+          // 你自己开的 PR：机器人不往你的分支推代码，只转告你
+          if (store.get().issues[key]?.fix?.adopted) {
+            const lines = items.map((i) => `• *${i.by}*${i.where ? ` \`${i.where}\`` : ''}：${i.body.slice(0, 300)}`);
+            await sayFix(key, `👀 你的 PR 有 ${items.length} 条新意见 ${pr.url}\n${lines.join('\n')}`);
+            log(key, issueTitle(key), 'ask', `你的 PR 有 ${items.length} 条新意见`, pr.url);
+            return;
+          }
           const blocked = budget.blockedReason();
           if (blocked) {
             // 没处理就不算看过：预算恢复后下次跟进再处理
@@ -683,6 +697,37 @@ const followup =
         },
       })
     : undefined;
+/** 发过交接简报、你自己修的单：找你开的 fix/<KEY>-* PR，接回跟进（合并 / 上 STG 通知 QA） */
+async function adoptOwnerPrs(): Promise<void> {
+  const monthAgo = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  for (const [key, rec] of Object.entries(store.get().issues)) {
+    if (!rec.brief || rec.brief.at < monthAgo) continue;
+    if (rec.fix && rec.fix.status !== 'failed') continue;
+    const repos = rec.triage?.affectedRepos ?? [];
+    const found: { repo: string; url: string; branch: string }[] = [];
+    for (const repo of repos) {
+      const slug = repoSlugs.get(repo);
+      if (!slug) continue;
+      const pr = await findOwnerPr(realExec, slug, key, config.WORKSPACE_DIR).catch((err: unknown) => {
+        logger.warn({ err, key, repo }, '找你的 PR 失败');
+        return undefined;
+      });
+      if (pr) found.push({ repo, ...pr });
+    }
+    if (!found.length) continue;
+    store.update((s) => {
+      const r = s.issues[key];
+      if (r) r.fix = { status: 'pr_opened', repos: found.map((f) => f.repo), prUrls: found.map((f) => f.url), branch: found[0]!.branch, adopted: true, at: new Date().toISOString() };
+    });
+    await sayFix(key, `🔗 找到你开的 PR，接着跟进合并和上 STG：${found.map((f) => f.url).join(' ')}`);
+    log(key, issueTitle(key), 'fyi', '接回你开的 PR', found[0]!.url);
+  }
+}
+const runFollowup = async () => {
+  await adoptOwnerPrs().catch((err: unknown) => logger.warn({ err }, '接回你的 PR 出错'));
+  await followup?.check();
+};
+
 let lastFollowupAt = 0;
 const FOLLOWUP_EVERY_MS = 10 * 60_000;
 
@@ -718,14 +763,15 @@ async function autopilotFix(e: IssueChangedEvent, plan: JudgePlan): Promise<void
     exec: realExec,
   });
   patchIssue(store, e.issue, { triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) } });
+  // 有多种修法 / 有风险：先发方案卡，你选了再修
+  const reasons = planReasons(summary);
+  if (reasons.length) return postPlan(e.issue.key, summary, reasons);
   // 不满足自动修复门槛：问你要不要修（选了修复走手动流程，不受门槛限制）
   if (!gate.ok) return askOwner(e, plan, `想修但不满足自动修复条件：${gate.reason}`, 'fix');
   const ref = await sendTriage(summary, undefined, { autoFixing: true });
   patchIssue(store, e.issue, { slack: ref });
   await autoFix(e.issue.key);
-  const fix = store.get().issues[e.issue.key]?.fix;
-  if (fix?.status === 'pr_opened') log(e.issue.key, e.issue.fields.summary, 'fix', plan.summary, fix.prUrls?.[0]);
-  else log(e.issue.key, e.issue.fields.summary, 'failed', `修复没完成：${fix?.error ?? '见卡片线程'}`);
+  await afterFix(e.issue.key, ref, plan.summary);
 }
 
 /** QA 打回：旧修复归档（可以重修），并且不等总结、马上提醒你 */
@@ -1022,11 +1068,123 @@ onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
 });
 onReply(replyFlow);
 
+// ---- 方案卡 / 交接简报 ----
+/** 仓库目录名 → GitHub owner/repo（从 origin 地址读，简报里的代码链接用） */
+const repoSlugs = new Map<string, string>();
+async function loadRepoSlugs(): Promise<void> {
+  for (const repo of Object.keys(STAGING_TAG_PREFIX)) {
+    const dir = join(config.WORKSPACE_DIR, repo);
+    const r = await realExec('git', ['-C', dir, 'remote', 'get-url', 'origin'], { cwd: config.WORKSPACE_DIR, timeoutMs: 10_000 }).catch(() => undefined);
+    const m = r?.code === 0 ? /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\s*$/.exec(r.stdout) : null;
+    if (m) repoSlugs.set(repo, m[1]!);
+  }
+}
+void loadRepoSlugs();
+const BRIEFS_DIR = join(dataDir, 'briefs');
+
+/** 你自己修：把分析结果整理成交接简报，存到 data/briefs/<KEY>.md 并发在线程里 */
+async function sendBrief(key: string, thread: MessageRef, note?: string): Promise<string> {
+  const t = store.get().issues[key]?.triage;
+  if (!t) return `还没有 ${key} 的分析结果，先发「分析 ${key}」`;
+  const path = join(BRIEFS_DIR, `${key}.md`);
+  const b = buildBrief(t, { repoSlug: (r) => repoSlugs.get(r), base: (r) => fixBases[r] ?? 'main', briefPath: path });
+  await mkdir(BRIEFS_DIR, { recursive: true });
+  await writeFile(path, b.markdown);
+  await postInThread(thread, note ? `${note}\n\n${b.slack}` : b.slack);
+  store.update((s) => {
+    const r = s.issues[key];
+    if (r) r.brief = { at: new Date().toISOString(), path };
+  });
+  log(key, issueTitle(key), 'fyi', '你自己修：准备了交接简报');
+  return '交接简报发在线程里';
+}
+
+/** 修之前的方案卡：发在 thread 里（没有就发在私信根部），记下来等你选 */
+async function postPlan(key: string, triage: TriageSummary, reasons: string[], thread?: MessageRef): Promise<void> {
+  const options: FixOption[] = triage.fixOptions?.length ? triage.fixOptions : [{ title: '按分析的方案', approach: triage.fixPlan, files: [], tradeoffs: '', recommended: true }];
+  const card = { issueKey: key, title: triage.title, url: triage.issueUrl ?? jira?.issueUrl(key) ?? key, reasons, options };
+  const text = `🧭 ${key} 修之前先选方案`;
+  const ref = thread ? await postBlocksInThread(thread, text, planCardBlocks(card)) : await sendBlocks(text, planCardBlocks(card));
+  store.update((s) => {
+    const r = s.issues[key];
+    if (r) r.plan = { options, channel: ref.channel, ts: ref.ts };
+  });
+  log(key, triage.title, 'ask', `修之前先选方案（${reasons.join('、')}）`);
+}
+
+/** 修复跑完：记一笔；AI 审查没通过时附上交接简报和「重新修」按钮 */
+async function afterFix(key: string, thread: MessageRef, why: string): Promise<void> {
+  const fix = store.get().issues[key]?.fix;
+  if (fix?.status === 'pr_opened') {
+    log(key, issueTitle(key), 'fix', why, fix.prUrls?.[0]);
+    return;
+  }
+  log(key, issueTitle(key), 'failed', `修复没完成：${fix?.error ?? '见线程'}`);
+  if (fix?.error?.startsWith('AI 审查')) {
+    const where = fix.worktree ? `改了一半的代码在 \`${fix.worktree}\`，可以接着改。` : '';
+    await sendBrief(key, thread, `🔍 AI 审查没通过，这次没开 PR。${where}`).catch((err: unknown) => logger.warn({ err, key }, '发交接简报失败'));
+    await postBlocksInThread(thread, `重新修 ${key}？`, fixConfirmBlocks(key, '按审查意见重新修')).catch(() => undefined);
+  }
+}
+
+/** 方案卡还有效（是这张卡、还没选过） */
+function openPlan(key: string, card: MessageRef): { options: FixOption[] } | string {
+  const p = store.get().issues[key]?.plan;
+  if (!p || p.ts !== card.ts) return '这张方案卡已经过期了';
+  if (p.doneAt) return '这张卡已经选过了';
+  store.update((s) => {
+    const r = s.issues[key];
+    if (r?.plan) r.plan.doneAt = new Date().toISOString();
+  });
+  return p;
+}
+
+onPlan({
+  async choose(key, index, card, thread) {
+    const p = openPlan(key, card);
+    if (typeof p === 'string') return p;
+    const option = p.options[index];
+    if (!option) return '没有这个方案';
+    // 开始做了：还在待办的单改到 In Progress
+    await jira?.transitionTo(key, 'In Progress', { onlyFromCategory: 'new' }).catch((err: unknown) => logger.warn({ err, key }, '改 In Progress 失败'));
+    return queueManualFix(key, thread, (t) => replyInThread(thread, t), `按方案「${option.title}」修`, { plan: option });
+  },
+  async self(key, card, thread) {
+    const p = openPlan(key, card);
+    if (typeof p === 'string') return p;
+    log(key, issueTitle(key), 'fyi', '你选择自己修');
+    return sendBrief(key, thread);
+  },
+  async feedback(key, text, card, thread) {
+    const p = openPlan(key, card);
+    if (typeof p === 'string') return p;
+    if (!watcher || !analyze || !jira) return '分析功能没启用';
+    const blocked = budget.blockedReason();
+    if (blocked) return blocked;
+    const queued = watcher.enqueueJob(key, async () => {
+      try {
+        const issue = await jira!.getIssue(key);
+        const summary = await analyze!({
+          issue,
+          url: jira!.issueUrl(key),
+          changes: [{ kind: 'manual', at: new Date().toISOString(), by: 'Sunny', detail: `Sunny 对上一版方案的意见（按这个重新出方案）：${text}` }],
+          source: 'manual',
+        });
+        patchIssue(store, issue, { triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) } });
+        await postPlan(key, summary, planReasons(summary).length ? planReasons(summary) : ['按你的意见重新出的方案'], thread);
+      } catch (err) {
+        await replyInThread(thread, `❌ 重新出方案失败：${String(err).slice(0, 300)}`);
+      }
+    });
+    return queued ? '已排队重新出方案，新方案卡发在线程里' : '已在队列中';
+  },
+});
+
 /**
  * 你明确要求的修复（决策卡选了修复 / 助手提议后点了「🛠 修复」）：先分析，再走修复流程，不受自动门槛限制。
  * 进度发在 thread 里；返回给按钮显示的结果。
  */
-function queueManualFix(issueKey: string, thread: MessageRef, reply: (t: string) => Promise<void>, why: string): string {
+function queueManualFix(issueKey: string, thread: MessageRef, reply: (t: string) => Promise<void>, why: string, opts: { plan?: FixOption } = {}): string {
   if (!watcher || !analyze || !fixer || !jira) return '修复功能没启用';
   const blocked = budget.blockedReason();
   if (blocked) return blocked;
@@ -1045,12 +1203,18 @@ function queueManualFix(issueKey: string, thread: MessageRef, reply: (t: string)
         changes: [{ kind: 'manual', at: new Date().toISOString(), detail: why }],
         source: 'manual',
       };
-      const summary = await analyze!(e);
-      patchIssue(store, issue, { triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) }, slack: thread });
-      await fixer!.fix(issueKey, ui);
-      const fix = store.get().issues[issueKey]?.fix;
-      if (fix?.status === 'pr_opened') log(issueKey, title, 'fix', why, fix.prUrls?.[0]);
-      else log(issueKey, title, 'failed', `修复没完成：${fix?.error ?? '见线程'}`);
+      // 从方案卡选了方案：用那次的分析结果，不重新分析
+      if (!opts.plan || !store.get().issues[issueKey]?.triage) {
+        const summary = await analyze!(e);
+        patchIssue(store, issue, { triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) }, slack: thread });
+        const reasons = planReasons(summary);
+        if (!opts.plan && reasons.length) {
+          await postPlan(issueKey, summary, reasons, thread);
+          return;
+        }
+      }
+      await fixer!.fix(issueKey, ui, opts.plan ? { plan: opts.plan } : {});
+      await afterFix(issueKey, thread, why);
     } catch (err) {
       await reply(`❌ 修复出错：${String(err).slice(0, 300)}`);
     } finally {
@@ -1073,7 +1237,8 @@ onAutopilotOption(async ({ issueKey, index, thread, reply }) => {
   const title = issueTitle(issueKey);
   if (resolved.self) {
     log(issueKey, title, 'fyi', '你选择自己处理');
-    return '好的，交给你';
+    if (!store.get().issues[issueKey]?.triage) return `好的，交给你（还没有分析结果，发「分析 ${issueKey}」后可以出交接简报）`;
+    return `好的，交给你。${await sendBrief(issueKey, thread)}`;
   }
   const opt = resolved.option!;
   if (opt.action === 'reply') {
@@ -1105,15 +1270,17 @@ const summaryJob = createSummaryJob({
       const d = store.get().slackDrafts?.[e.ref];
       return Boolean(d && !d.sentAt && !d.ignoredAt);
     }
-    const p = store.get().issues[e.key]?.pendingDecision;
-    return Boolean(p && !p.doneAt);
+    const rec = store.get().issues[e.key];
+    const p = rec?.pendingDecision;
+    // 方案卡也算在等你
+    return Boolean((p && !p.doneAt) || (rec?.plan && !rec.plan.doneAt));
   },
 });
 
 onCommand(/^(?:follow\s*up|跟进)$/i, '`跟进` 立即检查机器人开的 PR（review 意见、合并、上 STG）', async () => {
   if (!followup || !watcher) return 'PR 跟进没启用（需要修复模型，且 PR_FOLLOWUP 没关）';
   lastFollowupAt = Date.now();
-  return watcher.enqueueJob('followup', () => followup.check()) ? '🔍 已排队检查 PR，有进展会发在各任务的线程里' : '⏳ 已经在检查了';
+  return watcher.enqueueJob('followup', runFollowup) ? '🔍 已排队检查 PR，有进展会发在各任务的线程里' : '⏳ 已经在检查了';
 });
 onCommand(/^(?:sweep|扫一遍)$/i, '`扫一遍` 主动处理当前 release 里你的、还没处理过的子任务', async () => queueSweep('你让我扫一遍'));
 
@@ -1407,7 +1574,7 @@ function setupJira(): string {
       // PR 跟进最多 10 分钟一次，放进同一个串行队列（会改代码、发评论）
       if (followup && Date.now() - lastFollowupAt >= FOLLOWUP_EVERY_MS) {
         lastFollowupAt = Date.now();
-        watcher?.enqueueJob('followup', () => followup.check());
+        watcher?.enqueueJob('followup', runFollowup);
       }
     },
   });

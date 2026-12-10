@@ -16,6 +16,7 @@ export function sweepCandidates(state: Pick<State, 'issues' | 'myAccountId'>, ch
     if (!rec) return true;
     if (rec.sweptUpdated === i.fields.updated) return false;
     if (rec.pendingDecision && !rec.pendingDecision.doneAt) return false;
+    if (rec.plan && !rec.plan.doneAt) return false;
     if (rec.fix?.status === 'running' || rec.fix?.status === 'pr_opened') return false;
     if (rec.decision === 'defer') return false;
     return true;

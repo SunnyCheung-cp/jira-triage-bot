@@ -113,3 +113,12 @@ describe('waitingOn', () => {
     assert.equal(waitingOn(issue('B2C-1'), 'me'), undefined);
   });
 });
+
+describe('方案卡算「等你决定」', () => {
+  it('有没选的方案卡就在等你决定里', () => {
+    const r = buildTodo(input([issue('B2C-1')], { issues: { 'B2C-1': { updated: 'u', summary: 's', plan: { options: [], channel: 'D', ts: '1' } } } }));
+    assert.match(r.text, /🙋 等你决定（1）[\s\S]*B2C-1 .*选方案/);
+    const done = buildTodo(input([issue('B2C-1')], { issues: { 'B2C-1': { updated: 'u', summary: 's', plan: { options: [], channel: 'D', ts: '1', doneAt: 'x' } } } }));
+    assert.doesNotMatch(done.text, /等你决定/);
+  });
+});

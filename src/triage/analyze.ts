@@ -39,6 +39,11 @@ const submitSchema = z.object({
   effort: z.enum(['S', 'M', 'L']),
   risk: z.enum(['低', '中', '高']),
   open_questions: z.array(z.string()).default([]),
+  fix_options: z
+    .array(z.object({ title: z.string().min(1), approach: z.string().min(1), files: z.array(z.string()).default([]), tradeoffs: z.string().default(''), recommended: z.boolean().default(false) }))
+    .max(3)
+    .default([]),
+  sensitive: z.boolean().default(false),
   report_markdown: z.string().min(1),
 }).refine((s) => s.recommendation !== 'fix' || s.affected_repos.length > 0, {
   // 修复流程按这个字段建 worktree；空了就没法修
@@ -68,6 +73,22 @@ export const SUBMIT_TOOL: ToolSpec = {
       effort: { type: 'string', enum: ['S', 'M', 'L'], description: 'S<半天，M 1-2 天，L 更多' },
       risk: { type: 'string', enum: ['低', '中', '高'] },
       open_questions: { type: 'array', items: { type: 'string' }, description: '需求不清或信息不足之处' },
+      fix_options: {
+        type: 'array',
+        description: '修法，0-3 个（建议修复时至少 1 个）；只有一种明显修法就给 1 个。确实有不同取舍时才给多个，并标出推荐的那个',
+        items: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: '中文短标题，如「只改手机全屏页」' },
+            approach: { type: 'string', description: '怎么改，一两句' },
+            files: { type: 'array', items: { type: 'string' }, description: '要改的文件，写成 仓库/路径（可带 :行号）' },
+            tradeoffs: { type: 'string', description: '利弊和影响范围，一句' },
+            recommended: { type: 'boolean' },
+          },
+          required: ['title', 'approach', 'files', 'tradeoffs', 'recommended'],
+        },
+      },
+      sensitive: { type: 'boolean', description: '改动是否碰到付费墙 / 登录态 / 埋点事件 / 多仓库共享的配置（如 campaigns.ts）' },
       report_markdown: {
         type: 'string',
         description: '完整报告（Markdown，中文）：现象、排查过程、证据代码片段、根因、方案（含备选）、影响、验收标准、待确认',
@@ -221,6 +242,8 @@ export function createAnalyzer(opts: AnalyzerOptions) {
       confidence: s.root_cause_confidence,
       affectedRepos: s.affected_repos,
       openQuestions: s.open_questions,
+      ...(s.fix_options.length ? { fixOptions: s.fix_options } : {}),
+      sensitive: s.sensitive,
       reportPath: relative(opts.displayBaseDir, file),
       meta,
     };

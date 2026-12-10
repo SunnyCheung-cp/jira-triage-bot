@@ -72,6 +72,8 @@ export function buildTodo(o: TodoInput): { text: string; stale: StaleItem[] } {
     const last = (i.fields.comment?.comments ?? []).at(-1);
     if (rec?.pendingDecision && !rec.pendingDecision.doneAt) {
       groups.decide.push(head);
+    } else if (rec?.plan && !rec.plan.doneAt) {
+      groups.decide.push(`${head} — 选方案`);
     } else if (rec?.fix?.status === 'running' || rec?.fix?.status === 'pr_opened') {
       const f = rec.fix;
       const urls = f.prUrls ?? [];

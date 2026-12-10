@@ -64,6 +64,8 @@ const schema = z.object({
   AUTOPILOT: boolean(true),
   /** 跟进机器人开的 PR：按 review 意见改代码 / 回复，合并后等 STG 部署成功再通知 QA */
   PR_FOLLOWUP: boolean(true),
+  /** 开 PR 前让分析模型按团队 /review 清单审查修复 */
+  FIX_REVIEW: boolean(true),
   /** 单次修复的上限：轮数、累计输入 token */
   FIX_MAX_TURNS: z.coerce.number().int().min(3).max(100).default(40),
   FIX_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(3_000_000),

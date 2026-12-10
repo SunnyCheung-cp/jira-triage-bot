@@ -368,3 +368,30 @@ describe('规则建议卡', () => {
     assert.ok(actions.elements[0]!.confirm);
   });
 });
+
+describe('方案卡', () => {
+  it('每个方案一个按钮（推荐的标出来），再加写意见和我自己修', async () => {
+    const { planCardBlocks, PLAN_ACTIONS, planFeedbackView, PLAN_FEEDBACK_VIEW } = await import('../src/slack/blocks.js');
+    const blocks = planCardBlocks({
+      issueKey: 'B2C-1',
+      title: 'X <late>',
+      url: 'https://j/browse/B2C-1',
+      reasons: ['有 2 种修法', '风险中'],
+      options: [
+        { title: 'Mobile only', approach: 'sheet', files: ['pathfinder-web/src/a.ts'], tradeoffs: 'small', recommended: false },
+        { title: 'Drop delay', approach: 'all', files: [], tradeoffs: 'desktop too', recommended: true },
+      ],
+    });
+    const text = JSON.stringify(blocks);
+    assert.match(text, /X &lt;late&gt;/);
+    assert.match(text, /有 2 种修法 · 风险中/);
+    assert.match(text, /Drop delay.*推荐/);
+    const actions = blocks.find((b) => b.type === 'actions') as { elements: { action_id: string; value: string; style?: string; text: { text: string } }[] };
+    assert.deepEqual(actions.elements.map((e) => e.action_id), [`${PLAN_ACTIONS.option}_0`, `${PLAN_ACTIONS.option}_1`, PLAN_ACTIONS.feedback, PLAN_ACTIONS.self]);
+    assert.equal(actions.elements[1]!.style, 'primary', '推荐的方案是主按钮');
+    assert.deepEqual(JSON.parse(actions.elements[1]!.value), { issueKey: 'B2C-1', index: 1 });
+    const view = planFeedbackView('B2C-1', '1.23');
+    assert.equal(view.callback_id, PLAN_FEEDBACK_VIEW);
+    assert.deepEqual(JSON.parse(view.private_metadata!), { issueKey: 'B2C-1', ts: '1.23' });
+  });
+});

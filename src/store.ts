@@ -19,6 +19,8 @@ export interface FixRecord {
   at: string;
   /** 修复 Agent 给的 QA 验证要点（上 STG 时发给 QA） */
   qaNotes?: string[];
+  /** 你自己开的 PR（交接简报之后接回来的）：只跟进合并 / 上 STG，机器人不往你的分支推代码 */
+  adopted?: boolean;
   /** PR 开了以后的跟进（src/followup） */
   followup?: FixFollowup;
 }
@@ -73,6 +75,10 @@ export interface IssueRecord {
   fix?: FixRecord;
   /** 以前的修复（QA 打回后归档），重修时分支名据此加后缀 */
   fixHistory?: FixRecord[];
+  /** 修之前发给你的方案卡；doneAt 有值表示已经选过 */
+  plan?: { options: import('./types.js').FixOption[]; channel: string; ts: string; doneAt?: string };
+  /** 你自己修时发过的交接简报（跟进时据此找你开的 PR） */
+  brief?: { at: string; path: string };
 }
 
 export interface SlackDraft {

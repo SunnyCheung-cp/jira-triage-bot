@@ -122,3 +122,15 @@ export async function stagingDeploy(
   const status = await ghJson<{ state: string }>(gh, ['api', `repos/${slug}/commits/${latest}/status`], cwd);
   return { tag: latest, state: status.state };
 }
+
+/** 你自己开的、分支是 fix/<KEY>-* 的 PR（开着或已合并），用来把你修的单接回跟进流程 */
+export async function findOwnerPr(gh: Exec, slug: string, key: string, cwd: string): Promise<{ url: string; branch: string } | undefined> {
+  const prs = await ghJson<{ url: string; headRefName: string; state: string }[]>(
+    gh,
+    ['pr', 'list', '--repo', slug, '--author', '@me', '--state', 'all', '--search', key, '--json', 'url,headRefName,state', '--limit', '20'],
+    cwd,
+  );
+  const prefix = `fix/${key.toLowerCase()}-`;
+  const hit = prs.find((p) => p.state !== 'CLOSED' && p.headRefName.toLowerCase().startsWith(prefix) && parsePrUrl(p.url));
+  return hit ? { url: hit.url, branch: hit.headRefName } : undefined;
+}
