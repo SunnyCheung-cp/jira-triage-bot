@@ -23,7 +23,8 @@ export function recordSend(store: Store, kind: EditLogEntry['kind'], ai: string 
 }
 
 export function editsSince(state: State, since?: string): EditLogEntry[] {
-  return (state.editLog ?? []).filter((e) => e.edited && (!since || e.at > since));
+  // 日报的改法和 Jira 回复不是一回事：不拿来学回复规范
+  return (state.editLog ?? []).filter((e) => e.edited && e.kind !== 'devlog' && (!since || e.at > since));
 }
 
 const SUBMIT_RULES_TOOL: ToolSpec = {

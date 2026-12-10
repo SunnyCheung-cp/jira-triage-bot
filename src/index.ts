@@ -36,7 +36,8 @@ import { devlogCardBlocks, fixConfirmBlocks, learnProposalBlocks, planCardBlocks
 import { buildBrief } from './fix/brief.js';
 import { planReasons } from './fix/plan.js';
 import { buildTodo, nudgeText, waitingOn } from './release/todo.js';
-import { collectCommits, draftDevlog, scheduleAt, toSlackText } from './devlog/devlog.js';
+import { collectCommits, draftDevlog } from './devlog/devlog.js';
+import { createDevlogFlow } from './devlog/flow.js';
 import { DEPLOY_REPOS, deployStatus, type DeployRepo } from './deploy/deploy.js';
 import { createDeployFlow } from './deploy/flow.js';
 import { runPrechecks } from './deploy/prechecks.js';
@@ -256,7 +257,7 @@ function startDigest(): void {
       store.update((s) => {
         (s.autopilot ??= {}).lastDevlogDate = today;
       });
-      void draftTodayDevlog(today)
+      void draftTodayDevlog(today, true)
         .then((note) => (note ? sendText(`📓 ${note}`) : undefined))
         .catch((err: unknown) => logger.error({ err }, '起草日报失败'));
     }
@@ -561,12 +562,8 @@ async function sendWeekly(scheduled: boolean): Promise<void> {
 // ---- 日报：工作日 18:00 起草，你在私信卡片上决定怎么发到 DEVLOG_CHANNEL ----
 const DEVLOG_DIR = join(config.WORKSPACE_DIR, 'devlog');
 
-/** 收集今天的工作（只读）并起草，写到 devlog/<date>.md，私信草稿卡 */
-async function draftTodayDevlog(date: string): Promise<string | undefined> {
-  if (!llm) return 'AI 未启用，起草不了日报';
-  if (!config.DEVLOG_CHANNEL) return '没有配置 DEVLOG_CHANNEL';
-  const blocked = budget.blockedReason();
-  if (blocked) return `💰 ${blocked}，没起草日报`;
+/** 收集今天的工作（只读）交给模型起草 */
+async function draftDevlogText(date: string): Promise<string> {
   const repos = Object.keys(STAGING_TAG_PREFIX);
   const commits = await collectCommits(realExec, config.WORKSPACE_DIR, repos, date).catch(() => []);
   const prsRaw = await realExec('gh', ['search', 'prs', '--author=@me', `--updated=${date}`, '--json', 'repository,number,title,state,url', '--limit', '30'], { cwd: config.WORKSPACE_DIR, timeoutMs: 60_000 }).catch(() => undefined);
@@ -580,70 +577,43 @@ async function draftTodayDevlog(date: string): Promise<string | undefined> {
   const bot = (store.get().autopilotLog ?? []).filter((e) => Date.parse(e.at) >= dayStart).map((e) => `${e.key} ${e.title}：${e.text}`).slice(-40);
   const files = (await readdir(DEVLOG_DIR).catch(() => [] as string[])).filter((f) => /^\d{4}-\d{2}-\d{2}\.md$/.test(f) && f < `${date}.md`).sort().slice(-2);
   const examples = await Promise.all(files.map((f) => readFile(join(DEVLOG_DIR, f), 'utf8').catch(() => '')));
-  const text = await draftDevlog({ llm, model: currentModel('analysis'), day: { date, commits, prs, issues, bot }, examples, onUsage: track('analysis') });
-  await mkdir(DEVLOG_DIR, { recursive: true });
-  await writeFile(join(DEVLOG_DIR, `${date}.md`), `${text}\n`);
-  const card = await sendBlocks(`📓 ${date} 日报草稿`, devlogCardBlocks({ date, text, status: 'draft', channelName: config.DEVLOG_CHANNEL }));
-  store.update((s) => {
-    const all = (s.devlogs ??= {});
-    all[date] = { ai: text, text, card, status: 'draft' };
-    for (const old of Object.keys(all).sort().slice(0, -30)) delete all[old];
-  });
-  return undefined;
+  return draftDevlog({ llm: llm!, model: currentModel('analysis'), day: { date, commits, prs, issues, bot }, examples, onUsage: track('analysis') });
 }
 
-const devlogCard = (date: string, note?: string) => {
-  const d = store.get().devlogs?.[date];
-  if (!d) return;
-  return updateBlocks(d.card, `📓 ${date} 日报`, devlogCardBlocks({ date, text: d.text, status: d.status, channelName: config.DEVLOG_CHANNEL, ...(note ? { note } : {}), ...(d.url ? { url: d.url } : {}) }));
-};
+const devlogFlow = createDevlogFlow({
+  store,
+  channelName: config.DEVLOG_CHANNEL,
+  now: () => new Date(),
+  draft: draftDevlogText,
+  files: {
+    read: (date) => readFile(join(DEVLOG_DIR, `${date}.md`), 'utf8').catch(() => undefined),
+    write: async (date, text) => {
+      await mkdir(DEVLOG_DIR, { recursive: true });
+      await writeFile(join(DEVLOG_DIR, `${date}.md`), text);
+    },
+  },
+  ui: {
+    card: (text, blocks) => sendBlocks(text, blocks),
+    update: (ref, text, blocks) => updateBlocks(ref, text, blocks),
+    replaced: (ref) => updateText(ref, '📓 这份日报草稿已被新的替换'),
+  },
+  slack: { findChannel: findChannelId, post: postToChannel, schedule: scheduleToChannel, cancel: cancelScheduled, permalink },
+  log: (key, title, kind, text, url) => log(key, title, kind, text, url),
+});
 
-const setDevlog = (date: string, patch: Partial<NonNullable<State['devlogs']>[string]>) =>
-  store.update((s) => {
-    const d = s.devlogs?.[date];
-    if (d) Object.assign(d, patch);
-  });
+/** 起草今天的日报（检查 AI、频道和预算） */
+async function draftTodayDevlog(date: string, auto: boolean): Promise<string | undefined> {
+  if (!llm) return 'AI 未启用，起草不了日报';
+  if (!config.DEVLOG_CHANNEL) return '没有配置 DEVLOG_CHANNEL';
+  const blocked = budget.blockedReason();
+  if (blocked) return `💰 ${blocked}，没起草日报`;
+  return devlogFlow.draft(date, { auto });
+}
 
 onDevlog({
-  text: (date) => store.get().devlogs?.[date]?.text,
-  async save(date, text) {
-    const d = store.get().devlogs?.[date];
-    if (!d || (d.status !== 'draft' && d.status !== 'kept')) return;
-    setDevlog(date, { text, status: 'draft' });
-    await writeFile(join(DEVLOG_DIR, `${date}.md`), `${text}\n`).catch(() => undefined);
-    await devlogCard(date, '✏️ 已保存你的修改');
-  },
-  async act(date, action) {
-    const d = store.get().devlogs?.[date];
-    if (!d) return '这张日报卡已经过期了';
-    const channelId = d.channel ?? (await findChannelId(config.DEVLOG_CHANNEL));
-    if ((action === 'schedule' || action === 'now') && !channelId) return `找不到 #${config.DEVLOG_CHANNEL}：先在频道里 /invite @sunny-sherlock`;
-    if (action === 'schedule') {
-      if (d.status !== 'draft') return '这份日报已经处理过了';
-      const postAt = scheduleAt(date, new Date());
-      if (!postAt) return '已经过了 18:30：要发就点「📤 立即发」';
-      const id = await scheduleToChannel(channelId!, toSlackText(d.text), postAt);
-      setDevlog(date, { status: 'scheduled', channel: channelId!, scheduledId: id });
-      recordSend(store, 'slack', d.ai, d.text);
-      log('#devlog', `${date} 日报`, 'fyi', `定时 18:30 发到 #${config.DEVLOG_CHANNEL}`);
-    } else if (action === 'now') {
-      if (d.status !== 'draft' && d.status !== 'scheduled') return '这份日报已经处理过了';
-      if (d.status === 'scheduled' && d.scheduledId) await cancelScheduled(channelId!, d.scheduledId).catch(() => undefined);
-      const ref = await postToChannel(channelId!, toSlackText(d.text));
-      const url = await permalink(ref.channel, ref.ts);
-      setDevlog(date, { status: 'sent', channel: channelId!, ...(url ? { url } : {}) });
-      if (d.status === 'draft') recordSend(store, 'slack', d.ai, d.text);
-      log('#devlog', `${date} 日报`, 'fyi', `发到 #${config.DEVLOG_CHANNEL}`, url);
-    } else if (action === 'drop') {
-      if (d.status === 'scheduled' && d.scheduledId && d.channel) await cancelScheduled(d.channel, d.scheduledId);
-      setDevlog(date, { status: 'dropped' });
-    } else {
-      if (d.status !== 'draft') return '这份日报已经处理过了';
-      setDevlog(date, { status: action === 'self' ? 'self' : 'kept' });
-    }
-    await devlogCard(date);
-    return undefined;
-  },
+  text: (date) => devlogFlow.editText(date),
+  save: (date, text) => devlogFlow.save(date, text),
+  act: (date, action) => devlogFlow.act(date, action),
 });
 
 // ---- 部署：dev / staging 打 tag（你点了按钮才打）；生产环境永远手动 ----
@@ -677,7 +647,13 @@ const deployFlow = createDeployFlow({
       targets,
       shanghaiDate(new Date()),
     ),
-  ...(llm ? { explain: (f) => explainDeployFailure({ llm, model: currentModel('analysis'), repo: f.repo, env: f.env, reason: f.reason, log: f.log ?? '', onUsage: track('analysis') }) } : {}),
+  ...(llm
+    ? {
+        explain: async (f) =>
+          budget.blockedReason() ? undefined : explainDeployFailure({ llm, model: currentModel('analysis'), repo: f.repo, env: f.env, reason: f.reason, log: f.log ?? '', onUsage: track('analysis') }),
+      }
+    : {}),
+  myAccountId: () => store.get().myAccountId,
   ui: {
     card: (text, blocks) => sendBlocks(text, blocks),
     block: (thread, text, blocks) => postBlocksInThread(thread, text, blocks),
@@ -688,13 +664,15 @@ const deployFlow = createDeployFlow({
   date: () => shanghaiDate(new Date()),
 });
 onDeploy((id, action) => deployFlow.act(id, action));
+// 上次进程退出时还在跑的部署：改成等你决定（发重试 / 停止卡）
+void deployFlow.resetInterrupted().catch((err: unknown) => logger.warn({ err }, '重置中断的部署失败'));
 
 onCommand(/^(?:deploy|部署)$/i, '`部署` 看 release 分支有没有没部署的提交，发部署卡（dev / staging；生产环境永远手动）', async () => {
   if (!deployRepos().length) return '还不能部署：要配好 FIX_BASE_<REPO>（release 分支），并且能读到仓库的 GitHub 地址';
   return (await deployFlow.ask(true)) ?? '';
 });
 
-onCommand(/^(?:devlog|日报)$/i, '`日报` 立即起草今天的日报（工作日 18:00 也会自动起草）', async () => (await draftTodayDevlog(shanghaiDate(new Date()))) ?? '');
+onCommand(/^(?:devlog|日报)$/i, '`日报` 立即起草今天的日报（工作日 18:00 也会自动起草）', async () => (await draftTodayDevlog(shanghaiDate(new Date()), false)) ?? '');
 
 onCommand(/^(?:review|复盘|周报)$/i, '`复盘` 立即发一份最近 7 天的周复盘', async () => {
   await sendWeekly(false);

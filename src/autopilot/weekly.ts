@@ -25,7 +25,8 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 export function renderWeekly(state: State, now: Date, o: { issueUrl: (key: string) => string }): string {
   const since = new Date(now.getTime() - WEEK_MS).toISOString();
   const log = (state.autopilotLog ?? []).filter((e) => e.at > since);
-  const sends = (state.editLog ?? []).filter((e) => e.at > since);
+  // 只算回复草稿（Jira / 频道），日报另算
+  const sends = (state.editLog ?? []).filter((e) => e.at > since && e.kind !== 'devlog');
   const is = (kind: AutopilotLogEntry['kind']) => log.filter((e) => e.kind === kind);
   const chose = (prefix: string) => log.filter((e) => e.text.startsWith(prefix)).length;
 

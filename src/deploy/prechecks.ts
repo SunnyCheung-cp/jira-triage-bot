@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { runLint, runTypecheck } from '../fix/checks.js';
 import type { Exec } from '../fix/exec.js';
-import { addDetachedWorktree, fetchOrigin, removeWorktree } from '../fix/git.js';
+import { addDetachedWorktreeAt, fetchOrigin, removeWorktree } from '../fix/git.js';
 import type { DeployEnv } from './deploy.js';
 import type { DeployTarget } from './run.js';
 
@@ -68,8 +68,10 @@ export async function runPrechecks(d: PrecheckDeps, env: DeployEnv, targets: (De
     const wt = join(d.worktreesDir, `deploy-${repo}`);
     try {
       await fetchOrigin(d.exec, repoDir);
+      // 上次部署的 tag 不一定在分支历史里，单独取一次（只更新 refs/tags，不动工作区）
+      await d.exec('git', ['-C', repoDir, 'fetch', 'origin', '--tags', '--quiet'], { cwd: repoDir, timeoutMs: 120_000 });
       if (existsSync(wt)) await removeWorktree(d.exec, repoDir, wt);
-      await addDetachedWorktree(d.exec, repoDir, wt, t.repo.branch);
+      await addDetachedWorktreeAt(d.exec, repoDir, wt, t.sha);
       const tc = await runTypecheck(d.exec, repo, wt);
       if (!tc.ok) out.problems.push(`${repo}：typecheck 跑不起来（${tc.error ?? '未知错误'}）`);
       else {
@@ -80,6 +82,7 @@ export async function runPrechecks(d: PrecheckDeps, env: DeployEnv, targets: (De
       }
       if (t.prevTag) {
         const diff = await d.exec('git', ['-C', wt, 'diff', '--name-only', `${t.prevTag}...HEAD`], { cwd: wt, timeoutMs: 60_000 });
+        if (diff.code !== 0) out.notes.push(`${repo}：拿不到 ${t.prevTag} 以来的改动，这次没跑 ESLint`);
         const files = diff.code === 0 ? diff.stdout.split('\n').filter((f) => f && existsSync(join(wt, f))) : [];
         if (files.length) {
           const lint = await runLint(d.exec, wt, files);

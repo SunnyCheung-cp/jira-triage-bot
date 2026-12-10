@@ -105,7 +105,8 @@ export interface SlackDraft {
 /** 一次草稿发送：AI 原文和你最终发的版本（学回复规范用） */
 export interface EditLogEntry {
   at: string;
-  kind: 'jira' | 'slack';
+  /** devlog：日报的修改（不拿去学 Jira 回复规范） */
+  kind: 'jira' | 'slack' | 'devlog';
   ai: string;
   final: string;
   edited: boolean;
@@ -178,7 +179,10 @@ export interface State {
   /** 部署：主动问过的分支头、上次部署时的 typecheck 错误数、每次部署的进度 */
   deploy?: { askedHeads?: string; errors?: Record<string, number>; runs?: Record<string, import('./deploy/flow.js').DeployRun> };
   /** 日报：按日期（上海）记草稿和发送状态，最多留 30 天 */
-  devlogs?: Record<string, { ai: string; text: string; card: { channel: string; ts: string }; status: import('./slack/blocks.js').DevlogStatus; channel?: string; scheduledId?: string; url?: string }>;
+  devlogs?: Record<
+    string,
+    { ai: string; text: string; card: { channel: string; ts: string }; status: import('./slack/blocks.js').DevlogStatus; channel?: string; scheduledId?: string; postAt?: number; url?: string }
+  >;
   /** 每次草稿发送的 AI 原文 / 最终版本，最多 200 条 */
   editLog?: EditLogEntry[];
   /** 学回复规范：上次提建议的时间，和等你确认的建议 */

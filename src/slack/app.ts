@@ -1022,7 +1022,8 @@ export type DevlogAction = Exclude<keyof typeof DEVLOG_ACTIONS, 'edit'>;
 export interface DevlogHandlers {
   /** 按钮：返回一句结果（卡片由 handler 自己更新） */
   act(date: string, action: DevlogAction): Promise<string | undefined>;
-  text(date: string): string | undefined;
+  /** 编辑框的内容；太长时让你去改文件 */
+  text(date: string): Promise<string | { tooLong: true; path: string } | undefined>;
   save(date: string, text: string): Promise<void>;
 }
 let devlogHandlers: DevlogHandlers | undefined;
@@ -1051,8 +1052,13 @@ for (const [name, actionId] of Object.entries(DEVLOG_ACTIONS) as [keyof typeof D
     const date = devlogDate(action.value);
     if (!date || !devlogHandlers) return;
     if (name === 'edit') {
-      const text = devlogHandlers.text(date);
+      const text = await devlogHandlers.text(date);
       if (text === undefined) return;
+      if (typeof text !== 'string') {
+        // Slack 编辑框最多 3000 字：长日报在文件里改，发的时候用文件里的内容
+        await client.chat.postEphemeral({ channel, user: body.user.id, text: `日报超过 3000 字，Slack 编辑框放不下：直接改 \`${text.path}\`，改完点「📤 立即发」或「🕡 定时发」就会用文件里的内容。` });
+        return;
+      }
       await client.views.open({ trigger_id: body.trigger_id, view: devlogEditView(date, text) });
       return;
     }
@@ -1076,9 +1082,10 @@ slackApp.view(DEVLOG_EDIT_VIEW, async ({ ack, body, view }) => {
 });
 
 // ---- 部署卡上的按钮 ----
-let deployHandler: ((id: string, action: keyof typeof DEPLOY_ACTIONS) => Promise<string>) | undefined;
+type DeployHandlerResult = string | { text: string; again: true };
+let deployHandler: ((id: string, action: keyof typeof DEPLOY_ACTIONS) => Promise<DeployHandlerResult>) | undefined;
 
-export function onDeploy(fn: (id: string, action: keyof typeof DEPLOY_ACTIONS) => Promise<string>): void {
+export function onDeploy(fn: (id: string, action: keyof typeof DEPLOY_ACTIONS) => Promise<DeployHandlerResult>): void {
   deployHandler = fn;
 }
 
@@ -1099,13 +1106,19 @@ for (const [name, actionId] of Object.entries(DEPLOY_ACTIONS) as [keyof typeof D
       /* 下面统一处理 */
     }
     if (!id) return;
-    let result: string;
+    let r: DeployHandlerResult;
     try {
-      result = deployHandler ? await deployHandler(id, name) : '部署功能没启用';
+      r = deployHandler ? await deployHandler(id, name) : '部署功能没启用';
     } catch (err) {
       logger.error({ err, id, name }, '处理部署按钮出错');
-      result = `❌ 出错了：${String(err).slice(0, 300)}`;
+      r = { text: `❌ 出错了：${String(err).slice(0, 300)}`, again: true };
     }
+    // 没做成（比如正在部署别的）：按钮留着，只告诉你一声
+    if (typeof r !== 'string') {
+      await client.chat.postEphemeral({ channel, user: body.user.id, text: r.text });
+      return;
+    }
+    const result = r;
     // 按钮行换成结果（防止重复点击）
     const original = (body.message?.blocks ?? []) as KnownBlock[];
     await client.chat.update({

@@ -103,6 +103,12 @@ export async function addDetachedWorktree(exec: Exec, repoDir: string, wtDir: st
   linkNodeModules(repoDir, wtDir);
 }
 
+/** detached worktree 在某个提交上（部署预检要检查的正是卡片上的那个提交） */
+export async function addDetachedWorktreeAt(exec: Exec, repoDir: string, wtDir: string, commit: string): Promise<void> {
+  await git(exec, repoDir, ['worktree', 'add', '--detach', wtDir, commit]);
+  linkNodeModules(repoDir, wtDir);
+}
+
 /** 把 HEAD 推到远端分支（不 force，只能快进） */
 export async function pushHeadTo(exec: Exec, wtDir: string, branch: string): Promise<void> {
   await git(exec, wtDir, ['push', 'origin', `HEAD:refs/heads/${branch}`]);

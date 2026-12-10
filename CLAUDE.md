@@ -156,8 +156,13 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   `prod-*`) on the release branch head (`FIX_BASE_<REPO>`) after the owner clicks a deploy card button. Prechecks run in
   a detached worktree; CircleCI statuses only count if updated after the tag was created; failures stop and ask
   (retry = a new tag on the same commit). After staging, issues from the commits that are still before In STG are listed
-  and only moved when the owner clicks. Production is always deployed by hand.
-- Devlog (`DEVLOG_CHANNEL`): weekdays 18:00 the bot drafts `devlog/<date>.md` and DMs a card; it only posts to the
-  channel (as the bot, scheduled 18:30 or now) after the owner clicks. The old `com.careertakes.devlog` launchd job is
+  and only moved when the owner clicks (only the owner's own issues). Production is always deployed by hand. A deploy card
+  snapshots the commits it shows; clicks deploy exactly those (retry re-tags the failed env's commit). CircleCI is read from
+  the combined commit status, matching the exact context (`ci/circleci: build-<env>-ct`). The typecheck baseline is only
+  saved after an env deploys. `aws s3 cp` (read-only, env comparison) runs with the bot's environment — it executes no repo code.
+- Devlog (`DEVLOG_CHANNEL`, `devlog/flow.ts`): weekdays 18:00 the bot drafts `devlog/<date>.md` and DMs a card; it only
+  posts to the channel (as the bot, scheduled 18:30 or now) after the owner clicks. The file is the source of truth (long
+  devlogs are edited there); a devlog that is scheduled / sent, or a file the bot didn't write, is never overwritten.
+  Devlog edits are logged as kind `devlog` and never feed the jira-reply rules. The old `com.careertakes.devlog` launchd job is
   disabled so there is one draft a day.
 - Commits: Conventional Commits, one-line subject, no `Co-Authored-By` / "Generated with" lines.

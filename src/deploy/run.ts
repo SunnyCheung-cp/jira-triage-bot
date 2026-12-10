@@ -63,10 +63,11 @@ export async function deployEnv(d: DeployDeps, env: DeployEnv, targets: DeployTa
   const start = d.now().getTime();
   while (waiting.size) {
     for (const w of [...waiting]) {
-      const statuses = await d.gh('gh', ['api', `repos/${w.t.repo.slug}/commits/${w.t.sha}/statuses?per_page=100`], { cwd: d.cwd, timeoutMs: 60_000 })
-        .then((r) => (r.code === 0 ? (JSON.parse(r.stdout) as CommitStatus[]) : []))
+      // 合并后的 status：每个 context 只有最新的一条（逐条的 statuses 接口会同时返回旧的 pending）
+      const statuses = await d.gh('gh', ['api', `repos/${w.t.repo.slug}/commits/${w.t.sha}/status`], { cwd: d.cwd, timeoutMs: 60_000 })
+        .then((r) => (r.code === 0 ? ((JSON.parse(r.stdout) as { statuses?: CommitStatus[] }).statuses ?? []) : []))
         .catch(() => [] as CommitStatus[]);
-      const ci = ciState(statuses, env, w.pushedAt);
+      const ci = ciState(statuses, w.t.repo.ci[env], w.pushedAt);
       if (ci.state === 'success') {
         waiting.delete(w);
         await d.say(`✅ ${w.t.repo.repo}：CircleCI 部署完成（${w.tag}）`);

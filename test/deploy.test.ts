@@ -13,16 +13,31 @@ describe('nextTagName', () => {
 
 describe('ciState', () => {
   const pushedAt = '2026-12-10T10:00:00Z';
-  const st = (context: string, state: string, updated_at: string) => ({ context, state, updated_at, target_url: `https://circleci.com/gh/o/r/${context.length}` });
-  it('只看这个环境的、打 tag 之后的状态（同一个提交以前的成功不算）', () => {
-    const statuses = [st('ci/circleci: build-staging-ct', 'success', '2026-12-07T00:00:00Z'), st('ci/circleci: build-dev-ct', 'success', '2026-12-10T10:05:00Z')];
-    assert.equal(ciState(statuses, 'staging', pushedAt).state, 'pending', '旧的 staging 成功不算');
-    assert.equal(ciState(statuses, 'dev', pushedAt).state, 'success');
+  const st = (context: string, state: string, updated_at: string) => ({ context, state, updated_at, target_url: 'https://circleci.com/gh/o/r/7' });
+  it('只看这个环境的 context（精确匹配），而且是打 tag 之后更新的', () => {
+    const statuses = [st('ci/circleci: build-staging-ct', 'success', '2026-12-07T00:00:00Z'), st('ci/circleci: build-dev-ct', 'success', '2026-12-10T10:05:00Z'), st('ci/circleci: build-dev', 'failure', '2026-12-10T10:05:00Z')];
+    assert.equal(ciState(statuses, 'ci/circleci: build-staging-ct', pushedAt).state, 'pending', '旧的 staging 成功不算');
+    assert.equal(ciState(statuses, 'ci/circleci: build-dev-ct', pushedAt).state, 'success', 'QuickTakes 的 build-dev 失败不影响');
   });
-  it('有失败就是失败，带上 job 链接', () => {
-    const r = ciState([st('ci/circleci: build-staging-ct', 'failure', '2026-12-10T10:09:00Z')], 'staging', pushedAt);
+  it('失败带上 job 链接', () => {
+    const r = ciState([st('ci/circleci: build-staging-ct', 'failure', '2026-12-10T10:09:00Z')], 'ci/circleci: build-staging-ct', pushedAt);
     assert.equal(r.state, 'failure');
     assert.match(r.url!, /^https:\/\/circleci\.com\//);
+  });
+});
+
+describe('nextTagName 用完 z', () => {
+  it('同一天已经到 z 了：拒绝，不打一个 CircleCI 不认的 tag', () => {
+    assert.throws(() => nextTagName('staging-ct-v', '2026-12-10', ['staging-ct-v2026-12-10', 'staging-ct-v2026-12-10z']), /z/);
+  });
+});
+
+describe('buildChanged', () => {
+  it('只改了文档 / CLAUDE.md / .claude 的提交不算会改变页面', async () => {
+    const { buildChanged } = await import('../src/deploy/deploy.js');
+    assert.equal(buildChanged(['README.md', 'docs/a.md', 'CLAUDE.md', '.claude/commands/x.md']), false);
+    assert.equal(buildChanged(['README.md', 'src/a.tsx']), true);
+    assert.equal(buildChanged([]), false);
   });
 });
 
@@ -40,7 +55,7 @@ describe('commitKeys', () => {
 });
 
 describe('deployEnv', () => {
-  const repo = { repo: 'pathfinder-web', slug: 'o/pathfinder-web', branch: 'release/x', prefix: { dev: 'dev-ct-v', staging: 'staging-ct-v' }, paths: ['/career/'] };
+  const repo = { repo: 'pathfinder-web', slug: 'o/pathfinder-web', branch: 'release/x', prefix: { dev: 'dev-ct-v', staging: 'staging-ct-v' }, ci: { dev: 'ci/circleci: build-dev-ct', staging: 'ci/circleci: build-staging-ct' }, paths: ['/career/'] };
   async function setup(o: { ci: string[]; assets: string[]; status?: number }) {
     const { deployEnv } = await import('../src/deploy/run.js');
     const calls: string[][] = [];
@@ -53,9 +68,11 @@ describe('deployEnv', () => {
       const out = (x: unknown) => ({ code: 0, stdout: typeof x === 'string' ? x : JSON.stringify(x), stderr: '', timedOut: false });
       if (j.includes('matching-refs')) return out('refs/tags/staging-ct-v2026-12-09\n');
       if (j.includes('git/refs')) return out({ ref: 'refs/tags/x' });
-      if (j.includes('/statuses')) {
+      assert.doesNotMatch(j, /\/statuses/, '用合并后的 status，不用逐条的 statuses');
+      if (j.includes('/status')) {
+        // 合并后的状态：每个 context 只有最新的一条
         const state = o.ci[Math.min(ciN++, o.ci.length - 1)]!;
-        return out(state === 'none' ? [] : [{ context: 'ci/circleci: build-staging-ct', state, updated_at: new Date(clock).toISOString(), target_url: 'https://circleci.com/gh/o/pathfinder-web/77' }]);
+        return out({ statuses: state === 'none' ? [] : [{ context: 'ci/circleci: build-staging-ct', state, updated_at: new Date(clock).toISOString(), target_url: 'https://circleci.com/gh/o/pathfinder-web/77' }] });
       }
       return { code: 1, stdout: '', stderr: `no route ${j}`, timedOut: false };
     };
