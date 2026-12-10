@@ -66,6 +66,8 @@ const schema = z.object({
   PR_FOLLOWUP: boolean(true),
   /** 开 PR 前让分析模型按团队 /review 清单审查修复 */
   FIX_REVIEW: boolean(true),
+  /** 日报发到的频道（机器人要在里面）；空 = 不起草日报 */
+  DEVLOG_CHANNEL: z.string().default('dev-log-sunny'),
   /** 单次修复的上限：轮数、累计输入 token */
   FIX_MAX_TURNS: z.coerce.number().int().min(3).max(100).default(40),
   FIX_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(3_000_000),

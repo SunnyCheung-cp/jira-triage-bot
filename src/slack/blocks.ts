@@ -292,6 +292,80 @@ export function planFeedbackView(issueKey: string, ts: string, channel: string, 
   };
 }
 
+/** 日报草稿卡：定时 18:30 / 立即发 / 改了再发 / 我自己发了 / 留着 / 不要 */
+export const DEVLOG_ACTIONS = {
+  schedule: 'devlog_schedule',
+  now: 'devlog_now',
+  edit: 'devlog_edit',
+  self: 'devlog_self',
+  keep: 'devlog_keep',
+  drop: 'devlog_drop',
+} as const;
+export const DEVLOG_EDIT_VIEW = 'devlog_edit_view';
+export type DevlogStatus = 'draft' | 'scheduled' | 'sent' | 'self' | 'kept' | 'dropped';
+
+const DEVLOG_STATUS_TEXT: Record<Exclude<DevlogStatus, 'draft'>, string> = {
+  scheduled: '🕡 已定时 18:30 发出',
+  sent: '✅ 已发到频道',
+  self: '✅ 你自己发了',
+  kept: '🗃 留着没发',
+  dropped: '🗑 不发了',
+};
+
+export function devlogCardBlocks(d: { date: string; text: string; status: DevlogStatus; channelName: string; note?: string; url?: string }): KnownBlock[] {
+  const value = JSON.stringify({ date: d.date });
+  const btn = (id: string, text: string, primary = false) => ({
+    type: 'button' as const,
+    action_id: id,
+    text: { type: 'plain_text' as const, text },
+    value,
+    ...(primary ? { style: 'primary' as const } : {}),
+  });
+  const blocks: KnownBlock[] = [
+    { type: 'section', text: { type: 'mrkdwn', text: `📓 *${d.date} 日报草稿* · 发到 #${escapeText(d.channelName)}` } },
+    { type: 'section', text: { type: 'mrkdwn', text: clip(escapeText(d.text)) } },
+  ];
+  const status = d.status === 'draft' ? '' : `${DEVLOG_STATUS_TEXT[d.status]}${d.url ? ` · <${d.url}|查看>` : ''}`;
+  const note = [status, d.note ?? ''].filter(Boolean).join(' · ');
+  if (note) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: note }] });
+  if (d.status === 'draft') {
+    blocks.push({
+      type: 'actions',
+      block_id: 'devlog',
+      elements: [
+        btn(DEVLOG_ACTIONS.schedule, '🕡 18:30 定时发', true),
+        btn(DEVLOG_ACTIONS.now, '📤 立即发'),
+        btn(DEVLOG_ACTIONS.edit, '✏️ 改了再发'),
+        btn(DEVLOG_ACTIONS.self, '✅ 我自己发了'),
+        btn(DEVLOG_ACTIONS.keep, '🗃 留着'),
+        btn(DEVLOG_ACTIONS.drop, '🗑 不要'),
+      ],
+    });
+  } else if (d.status === 'scheduled') {
+    blocks.push({ type: 'actions', block_id: 'devlog', elements: [btn(DEVLOG_ACTIONS.now, '📤 改成立即发'), btn(DEVLOG_ACTIONS.drop, '🗑 取消定时')] });
+  }
+  return blocks;
+}
+
+export function devlogEditView(date: string, text: string): ModalView {
+  return {
+    type: 'modal',
+    callback_id: DEVLOG_EDIT_VIEW,
+    private_metadata: date,
+    title: { type: 'plain_text', text: `日报 ${date}`.slice(0, 24) },
+    submit: { type: 'plain_text', text: '保存' },
+    close: { type: 'plain_text', text: '取消' },
+    blocks: [
+      {
+        type: 'input',
+        block_id: 'devlog',
+        label: { type: 'plain_text', text: '日报内容（保存后再选定时或立即发）' },
+        element: { type: 'plain_text_input', action_id: 'text', multiline: true, initial_value: text.slice(0, 3000), max_length: 3000 },
+      },
+    ],
+  };
+}
+
 /** 助手提议改状态时的确认按钮 */
 export const ASSISTANT_TRANSITION_ACTION = 'assistant_transition';
 

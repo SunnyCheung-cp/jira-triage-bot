@@ -27,6 +27,7 @@ src/
 ├── notify/notice.ts  # routeChange (notice vs analyze), notice lines, thread continuation, latest activity
 ├── release/board.ts  # release board text grouped by workflow status
 ├── release/todo.ts   # my follow-up list (decide / waiting on others / fixing / deferred / mine) + nudge text
+├── devlog/devlog.ts  # daily devlog: collect today's commits / PRs / Jira / bot log (read-only), draft, Markdown → mrkdwn
 ├── learn/learn.ts    # edit log (AI draft vs sent), rule proposals, append to the jira-reply skill
 ├── followup/*.ts     # PR follow-up: gh reads (gh.ts), loop (followup.ts), review-feedback agent (agent.ts)
 ├── autopilot/*.ts    # judge agent → decideAction policy → reply / fix / ask / fyi; action log; 12:00 / 18:00 summary; Friday 18:00 weekly review (weekly.ts)
@@ -150,4 +151,7 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   (`editLog`); the model gets no tools, and needs `MIN_EDITS_TO_LEARN` edited drafts since the last proposal.
 - User-facing Slack text is Chinese; code, comments for APIs and commits are English-or-Chinese as
   already used in the file.
+- Devlog (`DEVLOG_CHANNEL`): weekdays 18:00 the bot drafts `devlog/<date>.md` and DMs a card; it only posts to the
+  channel (as the bot, scheduled 18:30 or now) after the owner clicks. The old `com.careertakes.devlog` launchd job is
+  disabled so there is one draft a day.
 - Commits: Conventional Commits, one-line subject, no `Co-Authored-By` / "Generated with" lines.

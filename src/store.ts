@@ -175,6 +175,8 @@ export interface State {
   budget?: BudgetState;
   /** 频道里有人 @ 你时起草的回复，键是 `频道:消息ts` */
   slackDrafts?: Record<string, SlackDraft>;
+  /** 日报：按日期（上海）记草稿和发送状态，最多留 30 天 */
+  devlogs?: Record<string, { ai: string; text: string; card: { channel: string; ts: string }; status: import('./slack/blocks.js').DevlogStatus; channel?: string; scheduledId?: string; url?: string }>;
   /** 每次草稿发送的 AI 原文 / 最终版本，最多 200 条 */
   editLog?: EditLogEntry[];
   /** 学回复规范：上次提建议的时间，和等你确认的建议 */
@@ -197,6 +199,8 @@ export interface State {
     lastSweepDate?: string;
     /** 上次发周复盘的时间（每周五 18:00 一次） */
     lastWeeklyAt?: string;
+    /** 上次起草日报的日期（工作日 18:00 一次） */
+    lastDevlogDate?: string;
   };
   /** 自动驾驶做过的每件事（总结用），最多 500 条 */
   autopilotLog?: AutopilotLogEntry[];

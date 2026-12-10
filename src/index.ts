@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
@@ -32,10 +32,11 @@ import { createSummaryJob, renderSummary } from './autopilot/summary.js';
 import { sweepCandidates } from './autopilot/sweep.js';
 import { isWeeklyDue, renderWeekly } from './autopilot/weekly.js';
 import { isDueAt, shanghaiDate } from './digest/schedule.js';
-import { fixConfirmBlocks, learnProposalBlocks, planCardBlocks, ticketConfirmBlocks, todoNudgeBlocks, transitionConfirmBlocks } from './slack/blocks.js';
+import { devlogCardBlocks, fixConfirmBlocks, learnProposalBlocks, planCardBlocks, ticketConfirmBlocks, todoNudgeBlocks, transitionConfirmBlocks } from './slack/blocks.js';
 import { buildBrief } from './fix/brief.js';
 import { planReasons } from './fix/plan.js';
 import { buildTodo, nudgeText, waitingOn } from './release/todo.js';
+import { collectCommits, draftDevlog, scheduleAt, toSlackText } from './devlog/devlog.js';
 import { appendLearnedRules, editsSince, MIN_EDITS_TO_LEARN, proposeRules, recordSend } from './learn/learn.js';
 import type { AssistantAction } from './assistant/assistant.js';
 import { textToAdf } from './jira/adf.js';
@@ -51,6 +52,12 @@ import {
   onLearnProposal,
   onNudge,
   onPlan,
+  onDevlog,
+  findChannelId,
+  postToChannel,
+  scheduleToChannel,
+  cancelScheduled,
+  updateBlocks,
   sendBlocks,
   onOwnerMentioned,
   onSlackDraft,
@@ -78,7 +85,7 @@ import {
   updateNotice,
   updateText,
 } from './slack/app.js';
-import { patchIssue, recordUsage, Store, type AutopilotLogEntry, type SlackDraft, type TicketDraft, type UsageKind } from './store.js';
+import { patchIssue, recordUsage, Store, type AutopilotLogEntry, type SlackDraft, type State, type TicketDraft, type UsageKind } from './store.js';
 import { answersInThread, isTicketRequest, MAX_BOT_ANSWERS_PER_THREAD, neutralizeBroadcasts, stripMentions, threadKey } from './slack/channel.js';
 
 /** 同事 @ 机器人每天最多回答这么多次（任何人都能 @，别让他们用光你的预算） */
@@ -236,6 +243,16 @@ function startDigest(): void {
         (s.autopilot ??= {}).lastSweepDate = shanghaiDate(new Date());
       });
       queueSweep('每日 9:30 扫一遍');
+    }
+    // 工作日 18:00 起草日报（Mac 睡着错过的，醒来当天补上）
+    if (llm && config.DEVLOG_CHANNEL && isDueAt(new Date(), 18, store.get().autopilot?.lastDevlogDate)) {
+      const today = shanghaiDate(new Date());
+      store.update((s) => {
+        (s.autopilot ??= {}).lastDevlogDate = today;
+      });
+      void draftTodayDevlog(today)
+        .then((note) => (note ? sendText(`📓 ${note}`) : undefined))
+        .catch((err: unknown) => logger.error({ err }, '起草日报失败'));
     }
     // 每周五 18:00 周复盘（周末醒来补发）；第一次启动只记个起点，不马上发
     const lastWeekly = store.get().autopilot?.lastWeeklyAt;
@@ -534,6 +551,96 @@ async function sendWeekly(scheduled: boolean): Promise<void> {
   const note = await proposeLearnedRules().catch((err: unknown) => `学回复规范失败：${String(err).slice(0, 200)}`);
   if (note?.startsWith('学回复规范失败')) await sendText(`⚠️ ${note}`);
 }
+
+// ---- 日报：工作日 18:00 起草，你在私信卡片上决定怎么发到 DEVLOG_CHANNEL ----
+const DEVLOG_DIR = join(config.WORKSPACE_DIR, 'devlog');
+
+/** 收集今天的工作（只读）并起草，写到 devlog/<date>.md，私信草稿卡 */
+async function draftTodayDevlog(date: string): Promise<string | undefined> {
+  if (!llm) return 'AI 未启用，起草不了日报';
+  if (!config.DEVLOG_CHANNEL) return '没有配置 DEVLOG_CHANNEL';
+  const blocked = budget.blockedReason();
+  if (blocked) return `💰 ${blocked}，没起草日报`;
+  const repos = Object.keys(STAGING_TAG_PREFIX);
+  const commits = await collectCommits(realExec, config.WORKSPACE_DIR, repos, date).catch(() => []);
+  const prsRaw = await realExec('gh', ['search', 'prs', '--author=@me', `--updated=${date}`, '--json', 'repository,number,title,state,url', '--limit', '30'], { cwd: config.WORKSPACE_DIR, timeoutMs: 60_000 }).catch(() => undefined);
+  const prs = prsRaw?.code === 0
+    ? (JSON.parse(prsRaw.stdout) as { repository: { name: string }; number: number; title: string; state: string; url: string }[]).map((p) => ({ repo: p.repository.name, number: p.number, title: p.title, state: p.state, url: p.url }))
+    : [];
+  const issues = jira
+    ? (await jira.search(`assignee = currentUser() AND updated >= "${date}" ORDER BY updated DESC`, 30).catch(() => [])).map((i) => ({ key: i.key, summary: i.fields.summary, status: i.fields.status?.name ?? '?' }))
+    : [];
+  const dayStart = Date.parse(`${date}T00:00:00+08:00`);
+  const bot = (store.get().autopilotLog ?? []).filter((e) => Date.parse(e.at) >= dayStart).map((e) => `${e.key} ${e.title}：${e.text}`).slice(-40);
+  const files = (await readdir(DEVLOG_DIR).catch(() => [] as string[])).filter((f) => /^\d{4}-\d{2}-\d{2}\.md$/.test(f) && f < `${date}.md`).sort().slice(-2);
+  const examples = await Promise.all(files.map((f) => readFile(join(DEVLOG_DIR, f), 'utf8').catch(() => '')));
+  const text = await draftDevlog({ llm, model: currentModel('analysis'), day: { date, commits, prs, issues, bot }, examples, onUsage: track('analysis') });
+  await mkdir(DEVLOG_DIR, { recursive: true });
+  await writeFile(join(DEVLOG_DIR, `${date}.md`), `${text}\n`);
+  const card = await sendBlocks(`📓 ${date} 日报草稿`, devlogCardBlocks({ date, text, status: 'draft', channelName: config.DEVLOG_CHANNEL }));
+  store.update((s) => {
+    const all = (s.devlogs ??= {});
+    all[date] = { ai: text, text, card, status: 'draft' };
+    for (const old of Object.keys(all).sort().slice(0, -30)) delete all[old];
+  });
+  return undefined;
+}
+
+const devlogCard = (date: string, note?: string) => {
+  const d = store.get().devlogs?.[date];
+  if (!d) return;
+  return updateBlocks(d.card, `📓 ${date} 日报`, devlogCardBlocks({ date, text: d.text, status: d.status, channelName: config.DEVLOG_CHANNEL, ...(note ? { note } : {}), ...(d.url ? { url: d.url } : {}) }));
+};
+
+const setDevlog = (date: string, patch: Partial<NonNullable<State['devlogs']>[string]>) =>
+  store.update((s) => {
+    const d = s.devlogs?.[date];
+    if (d) Object.assign(d, patch);
+  });
+
+onDevlog({
+  text: (date) => store.get().devlogs?.[date]?.text,
+  async save(date, text) {
+    const d = store.get().devlogs?.[date];
+    if (!d || (d.status !== 'draft' && d.status !== 'kept')) return;
+    setDevlog(date, { text, status: 'draft' });
+    await writeFile(join(DEVLOG_DIR, `${date}.md`), `${text}\n`).catch(() => undefined);
+    await devlogCard(date, '✏️ 已保存你的修改');
+  },
+  async act(date, action) {
+    const d = store.get().devlogs?.[date];
+    if (!d) return '这张日报卡已经过期了';
+    const channelId = d.channel ?? (await findChannelId(config.DEVLOG_CHANNEL));
+    if ((action === 'schedule' || action === 'now') && !channelId) return `找不到 #${config.DEVLOG_CHANNEL}：先在频道里 /invite @sunny-sherlock`;
+    if (action === 'schedule') {
+      if (d.status !== 'draft') return '这份日报已经处理过了';
+      const postAt = scheduleAt(date, new Date());
+      if (!postAt) return '已经过了 18:30：要发就点「📤 立即发」';
+      const id = await scheduleToChannel(channelId!, toSlackText(d.text), postAt);
+      setDevlog(date, { status: 'scheduled', channel: channelId!, scheduledId: id });
+      recordSend(store, 'slack', d.ai, d.text);
+      log('#devlog', `${date} 日报`, 'fyi', `定时 18:30 发到 #${config.DEVLOG_CHANNEL}`);
+    } else if (action === 'now') {
+      if (d.status !== 'draft' && d.status !== 'scheduled') return '这份日报已经处理过了';
+      if (d.status === 'scheduled' && d.scheduledId) await cancelScheduled(channelId!, d.scheduledId).catch(() => undefined);
+      const ref = await postToChannel(channelId!, toSlackText(d.text));
+      const url = await permalink(ref.channel, ref.ts);
+      setDevlog(date, { status: 'sent', channel: channelId!, ...(url ? { url } : {}) });
+      if (d.status === 'draft') recordSend(store, 'slack', d.ai, d.text);
+      log('#devlog', `${date} 日报`, 'fyi', `发到 #${config.DEVLOG_CHANNEL}`, url);
+    } else if (action === 'drop') {
+      if (d.status === 'scheduled' && d.scheduledId && d.channel) await cancelScheduled(d.channel, d.scheduledId);
+      setDevlog(date, { status: 'dropped' });
+    } else {
+      if (d.status !== 'draft') return '这份日报已经处理过了';
+      setDevlog(date, { status: action === 'self' ? 'self' : 'kept' });
+    }
+    await devlogCard(date);
+    return undefined;
+  },
+});
+
+onCommand(/^(?:devlog|日报)$/i, '`日报` 立即起草今天的日报（工作日 18:00 也会自动起草）', async () => (await draftTodayDevlog(shanghaiDate(new Date()))) ?? '');
 
 onCommand(/^(?:review|复盘|周报)$/i, '`复盘` 立即发一份最近 7 天的周复盘', async () => {
   await sendWeekly(false);

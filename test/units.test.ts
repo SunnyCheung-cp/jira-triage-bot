@@ -395,3 +395,17 @@ describe('方案卡', () => {
     assert.deepEqual(JSON.parse(view.private_metadata!), { issueKey: 'B2C-1', ts: '1.23', channel: 'D1', threadTs: '1.00' }, '卡片在线程里时也能找回线程');
   });
 });
+
+describe('日报卡', () => {
+  it('草稿：定时 / 立即 / 改了再发 / 我自己发了 / 留着 / 不要；定时后只剩立即发和取消；发完没有按钮', async () => {
+    const { devlogCardBlocks, DEVLOG_ACTIONS } = await import('../src/slack/blocks.js');
+    const ids = (status: Parameters<typeof devlogCardBlocks>[0]['status']) =>
+      (devlogCardBlocks({ date: '2026-12-10', text: '## Devlog <x>', status, channelName: 'dev-log-sunny' }).find((b) => b.type === 'actions') as { elements: { action_id: string }[] } | undefined)?.elements.map((e) => e.action_id);
+    assert.deepEqual(ids('draft'), [DEVLOG_ACTIONS.schedule, DEVLOG_ACTIONS.now, DEVLOG_ACTIONS.edit, DEVLOG_ACTIONS.self, DEVLOG_ACTIONS.keep, DEVLOG_ACTIONS.drop]);
+    assert.deepEqual(ids('scheduled'), [DEVLOG_ACTIONS.now, DEVLOG_ACTIONS.drop]);
+    assert.equal(ids('sent'), undefined);
+    const text = JSON.stringify(devlogCardBlocks({ date: '2026-12-10', text: '## Devlog <x>', status: 'draft', channelName: 'dev-log-sunny' }));
+    assert.match(text, /Devlog &lt;x&gt;/);
+    assert.match(text, /#dev-log-sunny/);
+  });
+});

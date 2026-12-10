@@ -19,6 +19,9 @@ import {
   LEARN_ACTIONS,
   NUDGE_ACTION,
   PLAN_ACTIONS,
+  DEVLOG_ACTIONS,
+  DEVLOG_EDIT_VIEW,
+  devlogEditView,
   PLAN_FEEDBACK_VIEW,
   planFeedbackView,
   AUTOPILOT_OPTION_ACTION,
@@ -114,6 +117,11 @@ export async function postInThread(ref: MessageRef, text: string): Promise<Messa
   const res = await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, unfurl_links: false });
   if (!res.ts) throw new Error('发送线程消息失败：没有返回 ts');
   return { channel: ref.channel, ts: res.ts };
+}
+
+/** 原地更新一条带按钮的消息 */
+export async function updateBlocks(ref: MessageRef, text: string, blocks: KnownBlock[]): Promise<void> {
+  await slackApp.client.chat.update({ channel: ref.channel, ts: ref.ts, text, blocks });
 }
 
 /** 私信根部发一条带按钮的消息 */
@@ -976,4 +984,92 @@ slackApp.view(PLAN_FEEDBACK_VIEW, async ({ ack, body, view, client }) => {
   // 拿不到原卡片内容：没做成时在线程里说一声（按钮还在原卡片上），做成了就把卡片换成一句说明
   if (r.again) await client.chat.postMessage({ channel, thread_ts: threadTs, text: r.text });
   else await client.chat.update({ channel, ts, text: r.text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `💬 你的意见：${text.slice(0, 500)}\n${r.text}` } }] });
+});
+
+// ---- 日报：发到频道 / 定时 / 卡片按钮 ----
+/** 按名字找机器人所在的频道 id（公开或私有） */
+export async function findChannelId(name: string): Promise<string | undefined> {
+  const want = name.replace(/^#/, '').toLowerCase();
+  let cursor: string | undefined;
+  do {
+    const res = await slackApp.client.users.conversations({ types: 'public_channel,private_channel', limit: 200, ...(cursor ? { cursor } : {}) });
+    const hit = res.channels?.find((c) => c.name?.toLowerCase() === want);
+    if (hit?.id) return hit.id;
+    cursor = res.response_metadata?.next_cursor || undefined;
+  } while (cursor);
+  return undefined;
+}
+
+export async function postToChannel(channel: string, text: string): Promise<MessageRef> {
+  const res = await slackApp.client.chat.postMessage({ channel, text, unfurl_links: false });
+  if (!res.ts) throw new Error('发到频道失败：没有返回 ts');
+  return { channel, ts: res.ts };
+}
+
+/** 定时发；返回定时消息 id（取消时用） */
+export async function scheduleToChannel(channel: string, text: string, postAt: number): Promise<string> {
+  const res = await slackApp.client.chat.scheduleMessage({ channel, text, post_at: postAt, unfurl_links: false });
+  if (!res.scheduled_message_id) throw new Error('定时发送失败：没有返回 id');
+  return res.scheduled_message_id;
+}
+
+export async function cancelScheduled(channel: string, id: string): Promise<void> {
+  await slackApp.client.chat.deleteScheduledMessage({ channel, scheduled_message_id: id });
+}
+
+export type DevlogAction = Exclude<keyof typeof DEVLOG_ACTIONS, 'edit'>;
+export interface DevlogHandlers {
+  /** 按钮：返回一句结果（卡片由 handler 自己更新） */
+  act(date: string, action: DevlogAction): Promise<string | undefined>;
+  text(date: string): string | undefined;
+  save(date: string, text: string): Promise<void>;
+}
+let devlogHandlers: DevlogHandlers | undefined;
+
+export function onDevlog(h: DevlogHandlers): void {
+  devlogHandlers = h;
+}
+
+const devlogDate = (value?: string) => {
+  try {
+    return (JSON.parse(value ?? '{}') as { date?: string }).date ?? '';
+  } catch {
+    return '';
+  }
+};
+
+for (const [name, actionId] of Object.entries(DEVLOG_ACTIONS) as [keyof typeof DEVLOG_ACTIONS, string][]) {
+  slackApp.action<BlockAction<ButtonAction>>(actionId, async ({ ack, body, action, client }) => {
+    await ack();
+    const channel = body.channel?.id;
+    if (!channel) return;
+    if (body.user.id !== config.SLACK_OWNER_USER_ID) {
+      await client.chat.postEphemeral({ channel, user: body.user.id, text: '只有这个机器人的主人可以做决定。' });
+      return;
+    }
+    const date = devlogDate(action.value);
+    if (!date || !devlogHandlers) return;
+    if (name === 'edit') {
+      const text = devlogHandlers.text(date);
+      if (text === undefined) return;
+      await client.views.open({ trigger_id: body.trigger_id, view: devlogEditView(date, text) });
+      return;
+    }
+    let result: string | undefined;
+    try {
+      result = await devlogHandlers.act(date, name);
+    } catch (err) {
+      logger.error({ err, date, name }, '处理日报按钮出错');
+      result = `❌ 出错了：${String(err).slice(0, 300)}`;
+    }
+    if (result) await client.chat.postEphemeral({ channel, user: body.user.id, text: result });
+  });
+}
+
+slackApp.view(DEVLOG_EDIT_VIEW, async ({ ack, body, view }) => {
+  if (body.user.id !== config.SLACK_OWNER_USER_ID) return ack();
+  const text = view.state.values.devlog?.text?.value ?? '';
+  if (!text.trim()) return ack({ response_action: 'errors', errors: { devlog: '内容不能为空' } });
+  await ack();
+  await devlogHandlers?.save(view.private_metadata, text).catch((err: unknown) => logger.error({ err }, '保存日报失败'));
 });
