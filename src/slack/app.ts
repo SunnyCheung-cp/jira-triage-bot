@@ -488,6 +488,7 @@ export function onBotMentioned(fn: (m: ChannelMessage) => Promise<void>): void {
 
 slackApp.event('app_mention', async ({ event }) => {
   if (!event.user || !event.text || 'bot_id' in event) return;
+  logger.info({ channel: event.channel, user: event.user }, '收到频道里 @ 机器人');
   const m: ChannelMessage = { channel: event.channel, ts: event.ts, threadTs: event.thread_ts ?? event.ts, user: event.user, text: event.text };
   try {
     await botMentionHandler?.(m);
@@ -877,4 +878,11 @@ slackApp.action<BlockAction<ButtonAction>>({ action_id: new RegExp(`^${NUDGE_ACT
     result = `❌ 起草追问失败：${String(err).slice(0, 300)}`;
   }
   await mark(result);
+});
+
+// ---- 演示卡片（npm run showcase）：按钮不做任何事 ----
+slackApp.action<BlockAction<ButtonAction>>({ action_id: /^demo_/ }, async ({ ack, body, client }) => {
+  await ack();
+  const channel = body.channel?.id;
+  if (channel) await client.chat.postEphemeral({ channel, user: body.user.id, text: '这是演示卡片，按钮不会执行任何操作。' });
 });
