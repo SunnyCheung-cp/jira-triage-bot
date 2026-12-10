@@ -152,7 +152,8 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   (`editLog`); the model gets no tools, and needs `MIN_EDITS_TO_LEARN` edited drafts since the last proposal.
 - User-facing Slack text is Chinese; code, comments for APIs and commits are English-or-Chinese as
   already used in the file.
-- Deploy (`deploy/*`): the bot only creates `dev-*` / `staging-*` tags (GitHub API `git/refs`, never a local tag, never
+- Deploy (`deploy/*`): one environment per click (「🧪 发 dev」 or 「🚀 发 staging」, never both at once; after dev the card
+  offers 「⬆️ 推到 staging」 as a separate decision). The bot only creates `dev-*` / `staging-*` tags (GitHub API `git/refs`, never a local tag, never
   `prod-*`) on the release branch head (`FIX_BASE_<REPO>`) after the owner clicks a deploy card button. Prechecks run in
   a detached worktree; CircleCI statuses only count if updated after the tag was created; failures stop and ask
   (retry = a new tag on the same commit). After staging, issues from the commits that are still before In STG are listed

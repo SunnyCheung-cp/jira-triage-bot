@@ -238,10 +238,11 @@ export function createDeployFlow(d: FlowDeps): {
       if ((run.status === 'done' || run.status === 'stopped') && action !== 'markStg') return '这次部署已经结束了';
       if (run.status === 'running' && action !== 'markStg') return again('⏳ 正在部署，等这次结束');
       switch (action) {
-        case 'both':
-        case 'dev': {
+        case 'dev':
+        case 'staging': {
           if (run.status !== 'asked') return '这张卡已经选过了';
-          const r = start(id, { envs: action === 'both' ? ['dev', 'staging'] : ['dev'], devOnly: action === 'dev' });
+          // 每次只发一个环境；发完 dev 会问要不要再推到 staging
+          const r = start(id, { envs: [action], devOnly: action === 'dev' });
           if (typeof r === 'string') void noteMoved(id).catch(() => undefined);
           return r;
         }

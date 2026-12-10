@@ -110,11 +110,11 @@ describe('createDeployFlow', () => {
     assert.match((await t.flow.ask(true))!, /都是最新的/);
   });
 
-  it('dev + staging：依次部署；最后只列出你的、还没到 In STG 的单，点了才改', async () => {
+  it('发 staging：只部署 staging（不先发 dev）；最后只列出你的、还没到 In STG 的单，点了才改', async () => {
     const t = setup();
     await t.flow.ask(true);
-    await t.act('both');
-    assert.deepEqual(t.deployed.map((d) => d.env), ['dev', 'staging']);
+    await t.act('staging');
+    assert.deepEqual(t.deployed.map((d) => d.env), ['staging']);
     assert.ok(t.events.some((e) => e.startsWith('block ✅ staging')));
     assert.deepEqual(t.transitions, []);
     const r = await t.act('markStg');
@@ -127,27 +127,28 @@ describe('createDeployFlow', () => {
     const t = setup();
     await t.flow.ask(true);
     t.gh.head = 'ccc3333';
-    await t.act('both');
-    assert.deepEqual(t.deployed.map((d) => d.sha), ['aaa1111', 'aaa1111']);
+    await t.act('staging');
+    assert.deepEqual(t.deployed.map((d) => d.sha), ['aaa1111']);
     assert.ok(t.prechecked.every((p) => p.endsWith('@aaa1111')), '预检的也是这个提交');
     assert.ok(t.events.some((e) => e.includes('又有新提交')));
   });
 
-  it('dev 失败后重试：重新部署 dev（不跳过），成功后才到 staging', async () => {
+  it('dev 失败后重试：重新部署 dev（不跳过），不会顺手发 staging', async () => {
     const t = setup({ results: { dev: [{ ok: false, repo: 'pathfinder-web', tag: 'dev-new', stage: 'ci', reason: 'CircleCI 部署失败', log: 'ERR' }] } });
     await t.flow.ask(true);
-    await t.act('both');
+    await t.act('dev');
     assert.deepEqual(t.deployed.map((d) => d.env), ['dev']);
     assert.ok(t.events.some((e) => e.includes('dev 部署没成功')));
     await t.act('retry');
-    assert.deepEqual(t.deployed.map((d) => d.env), ['dev', 'dev', 'staging']);
+    assert.deepEqual(t.deployed.map((d) => d.env), ['dev', 'dev']);
     assert.ok(!t.events.some((e) => e.includes('跳过')));
+    assert.ok(t.events.includes('block ✅ dev 部署好了'));
   });
 
   it('冒烟没过后重试：页面可能已经是新的，不再等 JS 文件名变', async () => {
     const t = setup({ results: { staging: [{ ok: false, repo: 'pathfinder-web', tag: 'staging-new', stage: 'smoke', reason: '还是旧版本' }] } });
     await t.flow.ask(true);
-    await t.act('both');
+    await t.act('staging');
     await t.act('retry');
     const staging = t.deployed.filter((d) => d.env === 'staging');
     assert.deepEqual(staging.map((d) => d.expectChange), [true, false]);
@@ -156,18 +157,21 @@ describe('createDeployFlow', () => {
   it('预检有问题：停下来问你；点停止不会把变多的错误数当成基线', async () => {
     const t = setup({ problems: ['typecheck 198 → 205'] });
     await t.flow.ask(true);
-    await t.act('both');
+    await t.act('staging');
     assert.deepEqual(t.deployed, []);
     await t.act('stop');
     assert.equal(t.store.get().deploy?.errors?.['pathfinder-web'], undefined);
   });
 
-  it('预检有问题点继续：部署这个环境；下一个环境再预检', async () => {
+  it('预检有问题点继续：部署这个环境；之后推到 staging 时再预检', async () => {
     const t = setup({ problems: ['p'] });
     await t.flow.ask(true);
-    await t.act('both');
+    await t.act('dev');
+    assert.equal(t.deployed.length, 0);
     await t.act('go');
     assert.deepEqual(t.deployed.map((d) => d.env), ['dev']);
+    await t.act('promote');
+    assert.deepEqual(t.deployed.map((d) => d.env), ['dev'], 'staging 也预检，有问题再问');
     await t.act('go');
     assert.deepEqual(t.deployed.map((d) => d.env), ['dev', 'staging']);
   });
@@ -202,8 +206,8 @@ describe('createDeployFlow', () => {
     const first = t.runId();
     await t.flow.ask(true);
     const second = t.runId();
-    const p = t.flow.act(first, 'both');
-    const busy = await t.flow.act(second, 'both');
+    const p = t.flow.act(first, 'staging');
+    const busy = await t.flow.act(second, 'dev');
     assert.equal(typeof busy === 'string' ? '' : busy.again, true);
     await p;
     await t.flow.idle();
@@ -213,6 +217,6 @@ describe('createDeployFlow', () => {
     const t = setup();
     await t.flow.ask(true);
     await t.act('skip');
-    assert.match(await t.act('both'), /已经结束/);
+    assert.match(await t.act('staging'), /已经结束/);
   });
 });

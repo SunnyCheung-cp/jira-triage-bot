@@ -368,8 +368,8 @@ export function devlogEditView(date: string, text: string): ModalView {
 
 /** 部署：dev / staging 靠打 tag；生产环境永远手动 */
 export const DEPLOY_ACTIONS = {
-  both: 'deploy_both',
   dev: 'deploy_dev',
+  staging: 'deploy_staging',
   skip: 'deploy_skip',
   promote: 'deploy_promote',
   go: 'deploy_go',
@@ -396,6 +396,13 @@ const deployBtn = (id: string, action: string, text: string, primary = false) =>
   ...(primary ? { style: 'primary' as const } : {}),
 });
 
+const deployConfirm = (env: 'dev' | 'staging') => ({
+  title: { type: 'plain_text' as const, text: `部署 ${env}？` },
+  text: { type: 'mrkdwn' as const, text: `会以你的 GitHub 账号在 release 分支上打 ${env} 的 tag。` },
+  confirm: { type: 'plain_text' as const, text: '部署' },
+  deny: { type: 'plain_text' as const, text: '取消' },
+});
+
 export function deployCardBlocks(id: string, lines: DeployLine[]): KnownBlock[] {
   const rows = lines.map(
     (l) =>
@@ -407,17 +414,10 @@ export function deployCardBlocks(id: string, lines: DeployLine[]): KnownBlock[] 
     {
       type: 'actions',
       block_id: 'deploy',
+      // 每次只发一个环境：dev 和 staging 分开决定
       elements: [
-        {
-          ...deployBtn(id, DEPLOY_ACTIONS.both, '🚀 dev + staging', true),
-          confirm: {
-            title: { type: 'plain_text', text: '部署 dev 和 staging？' },
-            text: { type: 'mrkdwn', text: '会以你的 GitHub 账号在 release 分支上打 dev 和 staging 的 tag。' },
-            confirm: { type: 'plain_text', text: '部署' },
-            deny: { type: 'plain_text', text: '取消' },
-          },
-        },
-        deployBtn(id, DEPLOY_ACTIONS.dev, '🧪 只发 dev'),
+        { ...deployBtn(id, DEPLOY_ACTIONS.dev, '🧪 发 dev'), confirm: deployConfirm('dev') },
+        { ...deployBtn(id, DEPLOY_ACTIONS.staging, '🚀 发 staging', true), confirm: deployConfirm('staging') },
         deployBtn(id, DEPLOY_ACTIONS.skip, '不发'),
       ],
     },

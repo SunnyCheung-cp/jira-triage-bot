@@ -411,7 +411,7 @@ describe('日报卡', () => {
 });
 
 describe('部署卡', () => {
-  it('列出每个仓库没部署的提交和任务号；按钮：dev + staging / 只发 dev / 不发', async () => {
+  it('列出每个仓库没部署的提交和任务号；按钮：发 dev / 发 staging / 不发（每次只发一个环境）', async () => {
     const { deployCardBlocks, DEPLOY_ACTIONS } = await import('../src/slack/blocks.js');
     const blocks = deployCardBlocks('d1', [{ repo: 'pathfinder-web', branch: 'release/x', dev: 2, staging: 3, keys: ['B2C-1', 'B2C-2'], stagingTag: 'staging-ct-v2026-12-09a' }]);
     const text = JSON.stringify(blocks);
@@ -420,9 +420,9 @@ describe('部署卡', () => {
     assert.match(text, /B2C-1、B2C-2/);
     assert.match(text, /生产环境/);
     const actions = blocks.find((b) => b.type === 'actions') as { elements: { action_id: string; value: string; confirm?: unknown }[] };
-    assert.deepEqual(actions.elements.map((e) => e.action_id), [DEPLOY_ACTIONS.both, DEPLOY_ACTIONS.dev, DEPLOY_ACTIONS.skip]);
+    assert.deepEqual(actions.elements.map((e) => e.action_id), [DEPLOY_ACTIONS.dev, DEPLOY_ACTIONS.staging, DEPLOY_ACTIONS.skip]);
     assert.deepEqual(JSON.parse(actions.elements[0]!.value), { id: 'd1' });
-    assert.ok(actions.elements[0]!.confirm, '部署前确认');
+    assert.ok(actions.elements[0]!.confirm && actions.elements[1]!.confirm, '两个都要确认');
   });
 
   it('失败卡带原因、AI 解释、CircleCI 链接和重试 / 停止', async () => {
