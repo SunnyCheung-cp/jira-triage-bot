@@ -17,6 +17,7 @@ import {
   ASSISTANT_TRANSITION_ACTION,
   CREATE_TICKET_ACTION,
   LEARN_ACTIONS,
+  NUDGE_ACTION,
   AUTOPILOT_OPTION_ACTION,
   decisionBlocks,
   type DecisionCard,
@@ -847,3 +848,33 @@ for (const [actionId, accept] of [[LEARN_ACTIONS.accept, true], [LEARN_ACTIONS.i
     await client.chat.update({ channel, ts, text: result, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: result } }] });
   });
 }
+
+// ---- 待跟进里久等的任务：「📤 追问」 ----
+let nudgeHandler: ((issueKey: string, thread: MessageRef) => Promise<string>) | undefined;
+
+export function onNudge(fn: (issueKey: string, thread: MessageRef) => Promise<string>): void {
+  nudgeHandler = fn;
+}
+
+slackApp.action<BlockAction<ButtonAction>>({ action_id: new RegExp(`^${NUDGE_ACTION}_`) }, async ({ ack, body, action, client }) => {
+  await ack();
+  const ctx = await checkButton({ body, action, client }, 'nudge');
+  if (!ctx) return;
+  const blockId = (action as ButtonAction & { block_id?: string }).block_id;
+  // 只把被点的那一行按钮换成说明，其它任务的按钮留着
+  const mark = (text: string) =>
+    client.chat.update({
+      channel: ctx.channel,
+      ts: ctx.ts,
+      text: `${ctx.issueKey}：${text}`,
+      blocks: ctx.original.map((b) => (b.type === 'actions' && b.block_id === blockId ? { type: 'context', elements: [{ type: 'mrkdwn', text }] } : b)),
+    });
+  await mark(`⏳ 正在起草 ${ctx.issueKey} 的追问…`);
+  let result: string;
+  try {
+    result = nudgeHandler ? await nudgeHandler(ctx.issueKey, { channel: ctx.channel, ts: ctx.threadTs }) : '追问功能没启用';
+  } catch (err) {
+    result = `❌ 起草追问失败：${String(err).slice(0, 300)}`;
+  }
+  await mark(result);
+});

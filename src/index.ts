@@ -32,7 +32,8 @@ import { createSummaryJob, renderSummary } from './autopilot/summary.js';
 import { sweepCandidates } from './autopilot/sweep.js';
 import { isWeeklyDue, renderWeekly } from './autopilot/weekly.js';
 import { isDueAt, shanghaiDate } from './digest/schedule.js';
-import { fixConfirmBlocks, learnProposalBlocks, ticketConfirmBlocks, transitionConfirmBlocks } from './slack/blocks.js';
+import { fixConfirmBlocks, learnProposalBlocks, ticketConfirmBlocks, todoNudgeBlocks, transitionConfirmBlocks } from './slack/blocks.js';
+import { buildTodo, nudgeText, waitingOn } from './release/todo.js';
 import { appendLearnedRules, editsSince, MIN_EDITS_TO_LEARN, proposeRules, recordSend } from './learn/learn.js';
 import type { AssistantAction } from './assistant/assistant.js';
 import { textToAdf } from './jira/adf.js';
@@ -46,6 +47,7 @@ import {
   onBotMentioned,
   onCreateTicket,
   onLearnProposal,
+  onNudge,
   sendBlocks,
   onOwnerMentioned,
   onSlackDraft,
@@ -803,6 +805,38 @@ async function autopilotHandle(e: IssueChangedEvent): Promise<void> {
   }
 }
 
+/** 当前 release 的「我的待跟进」；没监控 release / 没有 Jira 时返回 undefined */
+async function todoReport(): Promise<ReturnType<typeof buildTodo> | undefined> {
+  const release = store.get().release;
+  if (!release || !jira) return undefined;
+  const myAccountId = store.get().myAccountId ?? '';
+  const children = await jira.search(`parent = ${release.key}`, 500);
+  // 分组要看最后一条评论：只给我的、没关闭的取详情
+  const mine = children.filter((i) => i.fields.assignee?.accountId === myAccountId && i.fields.status?.statusCategory?.key !== 'done' && !isFixedStage(i.fields.status?.name ?? ''));
+  const issues = [];
+  for (const i of mine) issues.push(await jira.getIssue(i.key));
+  return buildTodo({ release, issues, state: store.get(), myAccountId, now: new Date(), issueUrl: (k) => jira!.issueUrl(k) });
+}
+
+/** 发待跟进列表；久等的任务另发一张带「📤 追问」按钮的卡 */
+async function sendTodo(opts: { listOnly?: boolean; staleOnly?: boolean } = {}): Promise<string | undefined> {
+  const todo = await todoReport();
+  if (!todo) return '还没有监控 release。发 `监控 B2C-xxxx` 开始。';
+  if (!opts.staleOnly) await sendText(todo.text);
+  if (!opts.listOnly && todo.stale.length) await sendBlocks(`⏰ 等别人回复超过 2 天的任务（${todo.stale.length}）`, todoNudgeBlocks(todo.stale));
+  return undefined;
+}
+
+onCommand(/^(?:todo|待办|待跟进)$/i, '`待办` 当前 release 里你的待跟进：等你决定 / 等别人回复 / 修复中 / 暂缓 / 等你处理', async () => (await sendTodo()) ?? '');
+
+onNudge(async (issueKey, thread) => {
+  if (!jira) return 'Jira 未启用';
+  const who = waitingOn(await jira.getIssue(issueKey), store.get().myAccountId ?? '');
+  if (!who) return '这个任务已经有人回复了，不用追问';
+  await replyFlow.createDraft(issueKey, nudgeText(who), replyUiAt(thread.channel, thread.ts));
+  return `✍️ 追问草稿在线程里，改好点「发送到 Jira」`;
+});
+
 /**
  * 扫一遍当前 release：分配给你、没关闭、还没处理过的子任务逐个交给自动驾驶（能修的修，要拿主意的问你），
  * 完了发一份小结。放进 watcher 的串行队列，不和轮询、修复同时跑。
@@ -816,7 +850,8 @@ function queueSweep(why: string): string {
     const children = await jira!.search(`parent = ${release.key}`, 500);
     const picks = sweepCandidates(store.get(), children);
     if (!picks.length) {
-      await sendText(`🧹 ${why}：${release.key} 下没有需要处理的子任务（你的、没关闭的都处理过了）`);
+      await sendText(`🧹 ${why}：${release.key} 下没有需要我主动处理的子任务，下面是你的待跟进`);
+      await sendTodo();
       return;
     }
     await sendText(`🧹 ${why}：开始处理 ${release.key} 下 ${picks.length} 个你的子任务…`);
@@ -847,6 +882,7 @@ function queueSweep(why: string): string {
       issueUrl: (k) => jira!.issueUrl(k),
     });
     await sendText(left ? `${summary}\n\n💰 ${budget.blockedReason() ?? ''} 还有 ${left} 个没处理，明天继续` : summary);
+    await sendTodo().catch((err: unknown) => logger.warn({ err }, '发待跟进失败'));
   });
   return queued ? `🧹 已排队扫一遍 ${release.key}，处理完发小结` : '⏳ 已经在扫了';
 }
@@ -1059,6 +1095,8 @@ const summaryJob = createSummaryJob({
   store,
   send: async (text) => {
     await sendText(text);
+    // 12:00 / 18:00 总结后：等别人回复超过 2 天的单，附「📤 追问」按钮
+    await sendTodo({ staleOnly: true }).catch((err: unknown) => logger.warn({ err }, '发久等的待跟进失败'));
   },
   issueUrl: (k) => jira?.issueUrl(k) ?? k,
   isOpen: (e) => {

@@ -214,6 +214,25 @@ export function learnProposalBlocks(id: string, rules: string[]): KnownBlock[] {
   ];
 }
 
+/** 等别人回复太久的任务：「📤 追问」起草一条英文追问（可编辑，你点发送才发） */
+export const NUDGE_ACTION = 'todo_nudge';
+
+export function todoNudgeBlocks(items: { key: string; title: string; url: string; waitingOn: string[]; days: number }[]): KnownBlock[] {
+  const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'mrkdwn', text: `⏰ *等别人回复超过 2 天（${items.length}）*，要追问吗？` } }];
+  items.slice(0, 10).forEach((i, n) => {
+    blocks.push({
+      type: 'section',
+      text: { type: 'mrkdwn', text: clip(`<${i.url}|${i.key}> ${escapeText(i.title)}\n_${i.waitingOn.length ? `等 ${escapeText(i.waitingOn.join('、'))}` : '等回复'} · ${i.days} 天_`) },
+    });
+    blocks.push({
+      type: 'actions',
+      block_id: `todo_nudge_${n}`,
+      elements: [{ type: 'button', action_id: `${NUDGE_ACTION}_${n}`, text: { type: 'plain_text', text: '📤 追问' }, value: JSON.stringify({ issueKey: i.key } satisfies ActionValue) }],
+    });
+  });
+  return blocks;
+}
+
 /** 助手提议改状态时的确认按钮 */
 export const ASSISTANT_TRANSITION_ACTION = 'assistant_transition';
 

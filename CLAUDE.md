@@ -26,6 +26,7 @@ src/
 ├── jira/changes.ts   # pure: what counts as a meaningful change
 ├── notify/notice.ts  # routeChange (notice vs analyze), notice lines, thread continuation, latest activity
 ├── release/board.ts  # release board text grouped by workflow status
+├── release/todo.ts   # my follow-up list (decide / waiting on others / fixing / deferred / mine) + nudge text
 ├── learn/learn.ts    # edit log (AI draft vs sent), rule proposals, append to the jira-reply skill
 ├── followup/*.ts     # PR follow-up: gh reads (gh.ts), loop (followup.ts), review-feedback agent (agent.ts)
 ├── autopilot/*.ts    # judge agent → decideAction policy → reply / fix / ask / fyi; action log; 12:00 / 18:00 summary; Friday 18:00 weekly review (weekly.ts)
