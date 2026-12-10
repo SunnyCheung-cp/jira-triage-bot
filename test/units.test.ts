@@ -390,8 +390,8 @@ describe('方案卡', () => {
     assert.deepEqual(actions.elements.map((e) => e.action_id), [`${PLAN_ACTIONS.option}_0`, `${PLAN_ACTIONS.option}_1`, PLAN_ACTIONS.feedback, PLAN_ACTIONS.self]);
     assert.equal(actions.elements[1]!.style, 'primary', '推荐的方案是主按钮');
     assert.deepEqual(JSON.parse(actions.elements[1]!.value), { issueKey: 'B2C-1', index: 1 });
-    const view = planFeedbackView('B2C-1', '1.23');
+    const view = planFeedbackView('B2C-1', '1.23', 'D1', '1.00');
     assert.equal(view.callback_id, PLAN_FEEDBACK_VIEW);
-    assert.deepEqual(JSON.parse(view.private_metadata!), { issueKey: 'B2C-1', ts: '1.23' });
+    assert.deepEqual(JSON.parse(view.private_metadata!), { issueKey: 'B2C-1', ts: '1.23', channel: 'D1', threadTs: '1.00' }, '卡片在线程里时也能找回线程');
   });
 });

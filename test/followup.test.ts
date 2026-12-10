@@ -280,23 +280,38 @@ describe('stagingComment', () => {
 });
 
 describe('findOwnerPr（接回你自己开的 PR）', () => {
-  it('找你开的、分支是 fix/<KEY>- 的 PR（没关掉的）', async () => {
+  const since = '2026-12-10T00:00:00Z';
+  it('只认简报之后开的（开着的）或简报之后合并的；跳过以前修复用过的分支', async () => {
     const { findOwnerPr } = await import('../src/followup/gh.js');
     const { gh, calls } = fakeGh([
       ['pr list', [
-        { url: 'https://github.com/o/r/pull/9', headRefName: 'feature/B2C-12-other', state: 'OPEN' },
-        { url: 'https://github.com/o/r/pull/8', headRefName: 'fix/b2c-1-x', state: 'CLOSED' },
-        { url: 'https://github.com/o/r/pull/7', headRefName: 'fix/B2C-1-mobile-x', state: 'OPEN' },
+        { url: 'https://github.com/o/r/pull/9', headRefName: 'feature/B2C-12-other', state: 'OPEN', createdAt: '2026-12-10T05:00:00Z' },
+        { url: 'https://github.com/o/r/pull/6', headRefName: 'fix/B2C-1-old', state: 'MERGED', createdAt: '2026-12-01T00:00:00Z', mergedAt: '2026-12-02T00:00:00Z' },
+        { url: 'https://github.com/o/r/pull/8', headRefName: 'fix/b2c-1-x', state: 'CLOSED', createdAt: '2026-12-10T05:00:00Z' },
+        { url: 'https://github.com/o/r/pull/7', headRefName: 'fix/B2C-1-mobile-x', state: 'OPEN', createdAt: '2026-12-10T06:00:00Z' },
       ]],
     ]);
-    assert.deepEqual(await findOwnerPr(gh, 'o/r', 'B2C-1', '/ws'), { url: 'https://github.com/o/r/pull/7', branch: 'fix/B2C-1-mobile-x' });
+    assert.deepEqual(await findOwnerPr(gh, 'o/r', 'B2C-1', '/ws', { since, exclude: [] }), { url: 'https://github.com/o/r/pull/7', branch: 'fix/B2C-1-mobile-x' });
     assert.deepEqual(calls[0]!.slice(0, 4), ['pr', 'list', '--repo', 'o/r']);
     assert.ok(calls[0]!.includes('@me'));
   });
 
-  it('B2C-1 不会匹配到 B2C-12 的分支；没找到返回 undefined', async () => {
+  it('简报之前就合并的旧 PR（比如 QA 打回前那次）不接', async () => {
     const { findOwnerPr } = await import('../src/followup/gh.js');
-    const { gh } = fakeGh([['pr list', [{ url: 'https://github.com/o/r/pull/9', headRefName: 'fix/B2C-12-x', state: 'OPEN' }]]]);
-    assert.equal(await findOwnerPr(gh, 'o/r', 'B2C-1', '/ws'), undefined);
+    const { gh } = fakeGh([['pr list', [{ url: 'https://github.com/o/r/pull/6', headRefName: 'fix/B2C-1-old', state: 'MERGED', createdAt: '2026-12-11T00:00:00Z', mergedAt: '2026-12-09T00:00:00Z' }]]]);
+    assert.equal(await findOwnerPr(gh, 'o/r', 'B2C-1', '/ws', { since, exclude: [] }), undefined);
+  });
+
+  it('简报之后合并的接；以前修复用过的分支不接', async () => {
+    const { findOwnerPr } = await import('../src/followup/gh.js');
+    const pr = { url: 'https://github.com/o/r/pull/7', headRefName: 'fix/B2C-1-x', state: 'MERGED', createdAt: '2026-12-10T01:00:00Z', mergedAt: '2026-12-10T02:00:00Z' };
+    assert.deepEqual(await findOwnerPr(fakeGh([['pr list', [pr]]]).gh, 'o/r', 'B2C-1', '/ws', { since, exclude: [] }), { url: pr.url, branch: pr.headRefName });
+    assert.equal(await findOwnerPr(fakeGh([['pr list', [pr]]]).gh, 'o/r', 'B2C-1', '/ws', { since, exclude: ['fix/B2C-1-x'] }), undefined);
+  });
+
+  it('B2C-1 不会匹配到 B2C-12 的分支', async () => {
+    const { findOwnerPr } = await import('../src/followup/gh.js');
+    const { gh } = fakeGh([['pr list', [{ url: 'https://github.com/o/r/pull/9', headRefName: 'fix/B2C-12-x', state: 'OPEN', createdAt: '2026-12-10T05:00:00Z' }]]]);
+    assert.equal(await findOwnerPr(gh, 'o/r', 'B2C-1', '/ws', { since, exclude: [] }), undefined);
   });
 });

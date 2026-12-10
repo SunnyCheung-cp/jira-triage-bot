@@ -50,7 +50,9 @@ export function buildBrief(t: TriageSummary & { reportFile?: string }, o: BriefO
     ...(t.affectedRepos.length > 1 ? [`⚠️ 跨仓库：${t.affectedRepos.join('、')} 都要改`] : []),
     ...(t.sensitive ? ['⚠️ 碰到付费墙 / 登录 / 埋点 / 共享配置：对照团队的 /review 清单再检查一遍'] : []),
   ];
-  const claude = `claude "/ticket ${t.issueKey} 机器人已经分析过：报告 ${t.reportFile ?? '（无）'}，简报 ${o.briefPath}。直接从方案开始${best ? `，推荐「${best.title}」` : ''}。"`;
+  // 你会把这行粘进终端：模型写的标题、路径都可能带 shell 字符，整行用单引号包住，并去掉能跑出引号的字符
+  const shellSafe = (x: string) => x.replace(/['`$"\\]/g, '');
+  const claude = `claude '${shellSafe(`/ticket ${t.issueKey} 机器人已经分析过：报告 ${t.reportFile ?? '（无）'}，简报 ${o.briefPath}。直接从方案开始${best ? `，推荐「${best.title}」` : ''}。`)}'`;
 
   const render = (f: Format) => {
     const esc = f === 'slack' ? escapeText : (s: string) => s;

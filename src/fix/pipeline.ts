@@ -55,7 +55,9 @@ export interface FixerOptions {
   /** 每次修复 Agent 运行结束后报告 token 用量（重试那次也算） */
   onUsage?: (usage: Usage) => void;
   /** 开 PR 前的 AI 审查（另一个模型）；不给就不审 */
-  reviewer?: { llm: LlmClient; model: string; checklist: () => Promise<string> };
+  reviewer?: { llm: LlmClient; model: string; checklist: () => Promise<string>; onUsage?: (usage: Usage) => void };
+  /** 预算用完时返回原因：审查轮次之间再查一次，用完就停 */
+  budgetBlocked?: () => string | undefined;
 }
 
 /** 按审查意见最多改几轮；还不过就不开 PR */
@@ -90,7 +92,8 @@ export function archiveFix(rec: IssueRecord): IssueRecord {
   // PR 还开着（没合并也没关）：继续跟进它，不另开一个
   const f = rec.fix.followup;
   if ((rec.fix.prUrls ?? []).some((u) => !f?.merged[u] && !f?.closed.includes(u))) return rec;
-  const { fix, sweptUpdated: _swept, ...rest } = rec;
+  // 打回后重新来：上次选的方案也作废
+  const { fix, sweptUpdated: _swept, plan: _plan, ...rest } = rec;
   return { ...rest, fixHistory: [...(rec.fixHistory ?? []), fix] };
 }
 
@@ -305,7 +308,7 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi,
         for (let round = 1; ; round++) {
           step = 'AI 审查';
           const diff = (await Promise.all(repos.map(async (r) => worktreeDiff(exec, wt(r))))).join('\n');
-          const review = await reviewChanges({ llm: o.reviewer.llm, model: o.reviewer.model, root, diff, triage, ...(plan ? { plan } : {}), checklist, onUsage: o.onUsage });
+          const review = await reviewChanges({ llm: o.reviewer.llm, model: o.reviewer.model, root, diff, triage, ...(plan ? { plan } : {}), checklist, onUsage: o.reviewer.onUsage ?? o.onUsage });
           for (const f of review.findings) if (f.severity === 'Minor') minor.add(f.issue);
           const bad = blockingFindings(review.findings);
           if (!bad.length) {
@@ -314,6 +317,8 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi,
             break;
           }
           if (round > MAX_REVIEW_FIXES) throw new Error(`改了 ${MAX_REVIEW_FIXES} 轮仍有问题，没开 PR：\n${formatFindings(bad)}`);
+          const blocked = o.budgetBlocked?.();
+          if (blocked) throw new Error(`${blocked}，审查意见还没改完，没开 PR：\n${formatFindings(bad)}`);
           step = '修复 Agent（按审查意见）';
           submit = await runOnce(undefined, formatFindings(bad));
           fixed += bad.length;

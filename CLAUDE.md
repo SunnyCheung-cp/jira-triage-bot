@@ -107,10 +107,12 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   `MAX_FOLLOWUP_ROUNDS` rounds per PR, then new feedback goes to the owner.
 - Before any fix (auto or owner-requested), `planReasons` (`fix/plan.ts`) decides whether to ask first: ≥ 2 `fixOptions`,
   effort ≥ M, risk ≥ 中, several repos or `sensitive` → a plan card (`planCardBlocks`). Choosing an option fixes with that
-  option (`fixer.fix(key, ui, { plan })`, no gate) and moves a `new`-category issue to `In Progress`; 「💬 写意见」 re-runs
+  option (`fixer.fix(key, ui, { plan })`, no gate; saved as `plan.chosen` and reused on retries) and moves a
+  `new`-category issue to `In Progress` once the fix is queued (a card is only marked used when its action started); 「💬 写意见」 re-runs
   the analysis with the feedback; 「🙋 我自己修」 sends the hand-off brief.
 - Hand-off brief (`fix/brief.ts`, no model call) → `data/briefs/<KEY>.md` + the thread. For issues with a brief, follow-up
-  looks for the owner's own `fix/<KEY>-*` PR (`findOwnerPr`) and adopts it as `fix.adopted`: merge / STG are followed as
+  looks for the owner's own `fix/<KEY>-*` PR (`findOwnerPr`: open and created after the brief, or merged after it; branches
+  of earlier fixes excluded — the bot's PRs use the same gh login) and adopts it as `fix.adopted`: merge / STG are followed as
   usual, but review feedback is only forwarded — the bot never pushes to the owner's branch.
 - AI review before the PR (`fix/review.ts`, `FIX_REVIEW`): the analysis model (not the fix model) gets read-only tools, the
   worktree diff, the analysis / chosen plan and `<WORKSPACE_DIR>/.claude/commands/review.md`. Critical / Important findings

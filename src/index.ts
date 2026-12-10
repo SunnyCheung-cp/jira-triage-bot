@@ -205,8 +205,9 @@ const fixer = fixLlm
       },
       onUsage: track('fix'),
       ...(llm && config.FIX_REVIEW
-        ? { reviewer: { llm, model: currentModel('analysis'), checklist: () => readFile(join(config.WORKSPACE_DIR, '.claude', 'commands', 'review.md'), 'utf8') } }
+        ? { reviewer: { llm, model: currentModel('analysis'), checklist: () => readFile(join(config.WORKSPACE_DIR, '.claude', 'commands', 'review.md'), 'utf8'), onUsage: track('analysis') } }
         : {}),
+      budgetBlocked: () => budget.blockedReason(),
     })
   : undefined;
 
@@ -708,7 +709,8 @@ async function adoptOwnerPrs(): Promise<void> {
     for (const repo of repos) {
       const slug = repoSlugs.get(repo);
       if (!slug) continue;
-      const pr = await findOwnerPr(realExec, slug, key, config.WORKSPACE_DIR).catch((err: unknown) => {
+      const exclude = [...(rec.fixHistory ?? []).map((f) => f.branch), rec.fix?.branch].filter((b): b is string => !!b);
+      const pr = await findOwnerPr(realExec, slug, key, config.WORKSPACE_DIR, { since: rec.brief.at, exclude }).catch((err: unknown) => {
         logger.warn({ err, key, repo }, '找你的 PR 失败');
         return undefined;
       });
@@ -763,6 +765,11 @@ async function autopilotFix(e: IssueChangedEvent, plan: JudgePlan): Promise<void
     exec: realExec,
   });
   patchIssue(store, e.issue, { triage: { ...summary, ...(summary.reportPath ? { reportFile: resolve(summary.reportPath) } : {}) } });
+  // 不是你的单 / 已经有修复记录：先说清楚为什么不修，不出方案卡
+  const existing = store.get().issues[e.issue.key]?.fix;
+  if (e.issue.fields.assignee?.accountId !== myAccountId || existing?.status === 'running' || existing?.status === 'pr_opened') {
+    return askOwner(e, plan, gate.ok ? undefined : `想修但不满足自动修复条件：${gate.reason}`, 'fix');
+  }
   // 有多种修法 / 有风险：先发方案卡，你选了再修
   const reasons = planReasons(summary);
   if (reasons.length) return postPlan(e.issue.key, summary, reasons);
@@ -985,7 +992,14 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
       ...(!thread && !rec?.notice ? { notice: { ...threadRoot, count: 1, lines: [`🧠 ${summary.symptom.slice(0, 200)}`] } } : {}),
     });
     // handleChange 本身就在 watcher 的串行队列里，直接 await 即可
-    if (plan.autoFix && fixer) await autoFix(e.issue.key);
+    if (plan.autoFix && fixer) {
+      const reasons = planReasons(summary);
+      if (reasons.length) await postPlan(e.issue.key, summary, reasons, threadRoot);
+      else {
+        await autoFix(e.issue.key);
+        await afterFix(e.issue.key, threadRoot, '自动修复');
+      }
+    }
   } catch (err) {
     logger.error({ err, key: e.issue.key }, 'AI 分析失败');
     await updateNotice(ref, noticeView(e), { buttons: !thread });
@@ -1056,7 +1070,17 @@ onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
     }
     fixThreads.set(issueKey, ui);
     try {
-      await fixer.fix(issueKey, ui);
+      const thread = { channel, ts: threadTs };
+      const triage = store.get().issues[issueKey]?.triage;
+      const plan = chosenPlan(issueKey);
+      const reasons = triage && !plan ? planReasons(triage) : [];
+      // 有风险 / 有多种修法：先选方案
+      if (triage && reasons.length) {
+        await postPlan(issueKey, triage, reasons, thread);
+        return;
+      }
+      await fixer.fix(issueKey, ui, plan ? { plan } : {});
+      await afterFix(issueKey, thread, '你点了修复');
     } catch (err) {
       logger.error({ err, issueKey }, '修复出错');
       await ui.say(`❌ ${issueKey} 修复出错：${String(err).slice(0, 500)}`).catch(() => undefined);
@@ -1104,10 +1128,19 @@ async function postPlan(key: string, triage: TriageSummary, reasons: string[], t
   const options: FixOption[] = triage.fixOptions?.length ? triage.fixOptions : [{ title: '按分析的方案', approach: triage.fixPlan, files: [], tradeoffs: '', recommended: true }];
   const card = { issueKey: key, title: triage.title, url: triage.issueUrl ?? jira?.issueUrl(key) ?? key, reasons, options };
   const text = `🧭 ${key} 修之前先选方案`;
+  // 还没回的旧方案卡 / 决策卡：标成已被替换，免得点了旧的
+  const old = store.get().issues[key];
+  if (old?.plan && !old.plan.doneAt) await updateText({ channel: old.plan.channel, ts: old.plan.ts }, `🧭 ${key}：这张方案卡已被新的替换`).catch(() => undefined);
+  if (old?.pendingDecision && !old.pendingDecision.doneAt) {
+    await updateText({ channel: old.pendingDecision.channel, ts: old.pendingDecision.ts }, `❓ ${key}：这张卡已被方案卡替换`).catch(() => undefined);
+  }
   const ref = thread ? await postBlocksInThread(thread, text, planCardBlocks(card)) : await sendBlocks(text, planCardBlocks(card));
   store.update((s) => {
     const r = s.issues[key];
-    if (r) r.plan = { options, channel: ref.channel, ts: ref.ts };
+    if (!r) return;
+    r.plan = { options, channel: ref.channel, ts: ref.ts };
+    r.unread = true;
+    if (r.pendingDecision && !r.pendingDecision.doneAt) r.pendingDecision.doneAt = new Date().toISOString();
   });
   log(key, triage.title, 'ask', `修之前先选方案（${reasons.join('、')}）`);
 }
@@ -1121,46 +1154,64 @@ async function afterFix(key: string, thread: MessageRef, why: string): Promise<v
   }
   log(key, issueTitle(key), 'failed', `修复没完成：${fix?.error ?? '见线程'}`);
   if (fix?.error?.startsWith('AI 审查')) {
-    const where = fix.worktree ? `改了一半的代码在 \`${fix.worktree}\`，可以接着改。` : '';
+    // 重修会先清掉这个 worktree：不让你在里面改，自己修就照简报在主仓库新开分支
+    const where = fix.worktree ? `改到一半的代码在 \`${fix.worktree}\`，只供参考，点「重新修」时会清掉；要自己修就照下面的简报新开 \`fix/${key}-…\` 分支。` : '';
     await sendBrief(key, thread, `🔍 AI 审查没通过，这次没开 PR。${where}`).catch((err: unknown) => logger.warn({ err, key }, '发交接简报失败'));
     await postBlocksInThread(thread, `重新修 ${key}？`, fixConfirmBlocks(key, '按审查意见重新修')).catch(() => undefined);
   }
 }
 
-/** 方案卡还有效（是这张卡、还没选过） */
-function openPlan(key: string, card: MessageRef): { options: FixOption[] } | string {
+/** 方案卡还有效（是这张卡、还没选过）；只检查不标记 */
+function peekPlan(key: string, card: MessageRef): { options: FixOption[] } | string {
   const p = store.get().issues[key]?.plan;
   if (!p || p.ts !== card.ts) return '这张方案卡已经过期了';
   if (p.doneAt) return '这张卡已经选过了';
-  store.update((s) => {
-    const r = s.issues[key];
-    if (r?.plan) r.plan.doneAt = new Date().toISOString();
-  });
   return p;
 }
 
+/** 真的开始做了才把方案卡标成已选（没做成时卡片还能再点） */
+function markPlan(key: string, chosen?: number): void {
+  store.update((s) => {
+    const r = s.issues[key];
+    if (r?.plan) Object.assign(r.plan, { doneAt: new Date().toISOString(), ...(chosen !== undefined ? { chosen } : {}) });
+  });
+}
+
+/** 上次在方案卡上选的方案（重修 / 点「修复」时沿用，不再问一遍） */
+function chosenPlan(key: string): FixOption | undefined {
+  const p = store.get().issues[key]?.plan;
+  return p?.doneAt && p.chosen !== undefined ? p.options[p.chosen] : undefined;
+}
+
+const again = (text: string) => ({ text, again: true as const });
+
 onPlan({
   async choose(key, index, card, thread) {
-    const p = openPlan(key, card);
+    const p = peekPlan(key, card);
     if (typeof p === 'string') return p;
     const option = p.options[index];
     if (!option) return '没有这个方案';
+    const result = queueManualFix(key, thread, (t) => replyInThread(thread, t), `按方案「${option.title}」修`, { plan: option });
+    if (!result.startsWith('已排队')) return again(`⚠️ ${result}`);
+    markPlan(key, index);
     // 开始做了：还在待办的单改到 In Progress
     await jira?.transitionTo(key, 'In Progress', { onlyFromCategory: 'new' }).catch((err: unknown) => logger.warn({ err, key }, '改 In Progress 失败'));
-    return queueManualFix(key, thread, (t) => replyInThread(thread, t), `按方案「${option.title}」修`, { plan: option });
+    return result;
   },
   async self(key, card, thread) {
-    const p = openPlan(key, card);
+    const p = peekPlan(key, card);
     if (typeof p === 'string') return p;
+    const result = await sendBrief(key, thread);
+    markPlan(key);
     log(key, issueTitle(key), 'fyi', '你选择自己修');
-    return sendBrief(key, thread);
+    return result;
   },
   async feedback(key, text, card, thread) {
-    const p = openPlan(key, card);
+    const p = peekPlan(key, card);
     if (typeof p === 'string') return p;
-    if (!watcher || !analyze || !jira) return '分析功能没启用';
+    if (!watcher || !analyze || !jira) return again('分析功能没启用');
     const blocked = budget.blockedReason();
-    if (blocked) return blocked;
+    if (blocked) return again(`💰 ${blocked}，没法重新出方案`);
     const queued = watcher.enqueueJob(key, async () => {
       try {
         const issue = await jira!.getIssue(key);
@@ -1176,7 +1227,9 @@ onPlan({
         await replyInThread(thread, `❌ 重新出方案失败：${String(err).slice(0, 300)}`);
       }
     });
-    return queued ? '已排队重新出方案，新方案卡发在线程里' : '已在队列中';
+    if (!queued) return again('已在队列中，稍后再试');
+    markPlan(key);
+    return '已排队重新出方案，新方案卡发在线程里';
   },
 });
 
@@ -1185,6 +1238,9 @@ onPlan({
  * 进度发在 thread 里；返回给按钮显示的结果。
  */
 function queueManualFix(issueKey: string, thread: MessageRef, reply: (t: string) => Promise<void>, why: string, opts: { plan?: FixOption } = {}): string {
+  // 重修 / 再点修复：沿用上次在方案卡上选的方案
+  const plan = opts.plan ?? chosenPlan(issueKey);
+  if (plan) opts = { plan };
   if (!watcher || !analyze || !fixer || !jira) return '修复功能没启用';
   const blocked = budget.blockedReason();
   if (blocked) return blocked;

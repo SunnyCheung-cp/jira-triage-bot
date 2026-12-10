@@ -76,7 +76,7 @@ export interface IssueRecord {
   /** 以前的修复（QA 打回后归档），重修时分支名据此加后缀 */
   fixHistory?: FixRecord[];
   /** 修之前发给你的方案卡；doneAt 有值表示已经选过 */
-  plan?: { options: import('./types.js').FixOption[]; channel: string; ts: string; doneAt?: string };
+  plan?: { options: import('./types.js').FixOption[]; channel: string; ts: string; doneAt?: string; chosen?: number };
   /** 你自己修时发过的交接简报（跟进时据此找你开的 PR） */
   brief?: { at: string; path: string };
 }

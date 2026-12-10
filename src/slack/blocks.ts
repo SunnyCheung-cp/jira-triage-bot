@@ -273,11 +273,11 @@ export function planCardBlocks(p: PlanCard): KnownBlock[] {
   ];
 }
 
-export function planFeedbackView(issueKey: string, ts: string): ModalView {
+export function planFeedbackView(issueKey: string, ts: string, channel: string, threadTs: string): ModalView {
   return {
     type: 'modal',
     callback_id: PLAN_FEEDBACK_VIEW,
-    private_metadata: JSON.stringify({ issueKey, ts }),
+    private_metadata: JSON.stringify({ issueKey, ts, channel, threadTs }),
     title: { type: 'plain_text', text: `方案意见 ${issueKey}`.slice(0, 24) },
     submit: { type: 'plain_text', text: '重新出方案' },
     close: { type: 'plain_text', text: '取消' },

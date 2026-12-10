@@ -891,13 +891,15 @@ slackApp.action<BlockAction<ButtonAction>>({ action_id: /^demo_/ }, async ({ ack
 });
 
 // ---- 方案卡：选方案 / 写意见 / 我自己修 ----
+/** 处理结果；again = 没做成，卡片上的按钮留着可以再点 */
+export type PlanResult = string | { text: string; again: true };
 export interface PlanHandlers {
   /** 按第 index 个方案修；返回显示在卡片上的结果 */
-  choose(issueKey: string, index: number, card: MessageRef, thread: MessageRef): Promise<string>;
+  choose(issueKey: string, index: number, card: MessageRef, thread: MessageRef): Promise<PlanResult>;
   /** 带着你的意见重新出方案 */
-  feedback(issueKey: string, text: string, card: MessageRef, thread: MessageRef): Promise<string>;
+  feedback(issueKey: string, text: string, card: MessageRef, thread: MessageRef): Promise<PlanResult>;
   /** 你自己修：发交接简报 */
-  self(issueKey: string, card: MessageRef, thread: MessageRef): Promise<string>;
+  self(issueKey: string, card: MessageRef, thread: MessageRef): Promise<PlanResult>;
 }
 let planHandlers: PlanHandlers | undefined;
 
@@ -905,22 +907,26 @@ export function onPlan(h: PlanHandlers): void {
   planHandlers = h;
 }
 
-/** 方案卡上的按钮行换成一行结果（防止重复点击） */
-async function markPlanCard(client: ButtonArgs['client'], channel: string, ts: string, original: KnownBlock[], text: string): Promise<void> {
+/** 方案卡上的按钮行换成一行结果（防止重复点击）；keep = 按钮留着，结果加在下面 */
+async function markPlanCard(client: ButtonArgs['client'], channel: string, ts: string, original: KnownBlock[], text: string, keep = false): Promise<void> {
+  const note: KnownBlock = { type: 'context', elements: [{ type: 'mrkdwn', text }] };
   await client.chat.update({
     channel,
     ts,
     text,
-    blocks: original.map((b) => (b.type === 'actions' && b.block_id === 'plan_card' ? { type: 'context', elements: [{ type: 'mrkdwn', text }] } : b)),
+    blocks: keep
+      ? [...original.filter((b) => b.block_id !== 'plan_note'), { ...note, block_id: 'plan_note' }]
+      : original.map((b) => (b.type === 'actions' && b.block_id === 'plan_card' ? note : b)),
   });
 }
 
-const runPlan = async (run: () => Promise<string>): Promise<string> => {
+const runPlan = async (run: () => Promise<PlanResult>): Promise<{ text: string; again: boolean }> => {
   try {
-    return planHandlers ? await run() : '方案功能没启用';
+    const r = planHandlers ? await run() : '方案功能没启用';
+    return typeof r === 'string' ? { text: r, again: false } : { text: r.text, again: true };
   } catch (err) {
     logger.error({ err }, '处理方案卡出错');
-    return `❌ 出错了：${String(err).slice(0, 300)}`;
+    return { text: `❌ 出错了：${String(err).slice(0, 300)}`, again: true };
   }
 };
 
@@ -931,8 +937,8 @@ slackApp.action<BlockAction<ButtonAction>>({ action_id: new RegExp(`^${PLAN_ACTI
   const index = Number((JSON.parse(action.value ?? '{}') as OptionValue).index);
   await markPlanCard(client, ctx.channel, ctx.ts, ctx.original, `⏳ 你选了方案 ${index + 1}…`);
   const card = { channel: ctx.channel, ts: ctx.ts };
-  const result = await runPlan(() => planHandlers!.choose(ctx.issueKey, index, card, { channel: ctx.channel, ts: ctx.threadTs }));
-  await markPlanCard(client, ctx.channel, ctx.ts, ctx.original, `✅ 方案 ${index + 1} · ${result}`);
+  const r = await runPlan(() => planHandlers!.choose(ctx.issueKey, index, card, { channel: ctx.channel, ts: ctx.threadTs }));
+  await markPlanCard(client, ctx.channel, ctx.ts, ctx.original, r.again ? r.text : `✅ 方案 ${index + 1} · ${r.text}`, r.again);
 });
 
 slackApp.action<BlockAction<ButtonAction>>(PLAN_ACTIONS.self, async ({ ack, body, action, client }) => {
@@ -941,15 +947,15 @@ slackApp.action<BlockAction<ButtonAction>>(PLAN_ACTIONS.self, async ({ ack, body
   if (!ctx) return;
   await markPlanCard(client, ctx.channel, ctx.ts, ctx.original, '⏳ 正在准备交接简报…');
   const card = { channel: ctx.channel, ts: ctx.ts };
-  const result = await runPlan(() => planHandlers!.self(ctx.issueKey, card, { channel: ctx.channel, ts: ctx.threadTs }));
-  await markPlanCard(client, ctx.channel, ctx.ts, ctx.original, `🙋 你自己修 · ${result}`);
+  const r = await runPlan(() => planHandlers!.self(ctx.issueKey, card, { channel: ctx.channel, ts: ctx.threadTs }));
+  await markPlanCard(client, ctx.channel, ctx.ts, ctx.original, r.again ? r.text : `🙋 你自己修 · ${r.text}`, r.again);
 });
 
 slackApp.action<BlockAction<ButtonAction>>(PLAN_ACTIONS.feedback, async ({ ack, body, action, client }) => {
   await ack();
   const ctx = await checkButton({ body, action, client }, 'plan_feedback');
   if (!ctx) return;
-  await client.views.open({ trigger_id: body.trigger_id, view: planFeedbackView(ctx.issueKey, ctx.ts) });
+  await client.views.open({ trigger_id: body.trigger_id, view: planFeedbackView(ctx.issueKey, ctx.ts, ctx.channel, ctx.threadTs) });
 });
 
 slackApp.view(PLAN_FEEDBACK_VIEW, async ({ ack, body, view, client }) => {
@@ -963,13 +969,11 @@ slackApp.view(PLAN_FEEDBACK_VIEW, async ({ ack, body, view, client }) => {
     return;
   }
   await ack();
-  const { issueKey, ts } = JSON.parse(view.private_metadata) as { issueKey: string; ts: string };
-  const channel = await ownerDm();
-  const msg = await client.conversations.history({ channel, latest: ts, inclusive: true, limit: 1 }).catch(() => undefined);
-  const original = ((msg?.messages?.[0]?.ts === ts ? msg.messages[0].blocks : undefined) ?? []) as KnownBlock[];
-  const threadTs = (msg?.messages?.[0]?.thread_ts as string | undefined) ?? ts;
+  // 卡片可能在线程里：频道和线程 ts 在打开弹框时就记下了（conversations.history 拿不到线程里的消息）
+  const { issueKey, ts, channel, threadTs } = JSON.parse(view.private_metadata) as { issueKey: string; ts: string; channel: string; threadTs: string };
   const card = { channel, ts };
-  if (original.length) await markPlanCard(client, channel, ts, original, `💬 你的意见：${text.slice(0, 200)} · 正在重新出方案…`);
-  const result = await runPlan(() => planHandlers!.feedback(issueKey, text, card, { channel, ts: threadTs }));
-  if (original.length) await markPlanCard(client, channel, ts, original, `💬 你的意见：${text.slice(0, 200)} · ${result}`);
+  const r = await runPlan(() => planHandlers!.feedback(issueKey, text, card, { channel, ts: threadTs }));
+  // 拿不到原卡片内容：没做成时在线程里说一声（按钮还在原卡片上），做成了就把卡片换成一句说明
+  if (r.again) await client.chat.postMessage({ channel, thread_ts: threadTs, text: r.text });
+  else await client.chat.update({ channel, ts, text: r.text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `💬 你的意见：${text.slice(0, 500)}\n${r.text}` } }] });
 });

@@ -589,6 +589,8 @@ describe('archiveFix', () => {
     const r = archiveFix({ updated: 'u', summary: 's', fix: done, sweptUpdated: 'u' });
     assert.equal(r.fix, undefined);
     assert.equal(r.sweptUpdated, undefined);
+    const withPlan = archiveFix({ updated: 'u', summary: 's', fix: done, plan: { options: [], channel: 'D', ts: '1', doneAt: 'x', chosen: 0 } });
+    assert.equal(withPlan.plan, undefined, '打回后上次选的方案作废');
     assert.deepEqual(r.fixHistory, [done]);
     const running = { updated: 'u', summary: 's', fix: { ...done, status: 'running' as const } };
     assert.deepEqual(archiveFix(running), running);

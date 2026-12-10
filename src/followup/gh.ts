@@ -123,14 +123,33 @@ export async function stagingDeploy(
   return { tag: latest, state: status.state };
 }
 
-/** 你自己开的、分支是 fix/<KEY>-* 的 PR（开着或已合并），用来把你修的单接回跟进流程 */
-export async function findOwnerPr(gh: Exec, slug: string, key: string, cwd: string): Promise<{ url: string; branch: string } | undefined> {
-  const prs = await ghJson<{ url: string; headRefName: string; state: string }[]>(
+/**
+ * 你自己开的、分支是 fix/<KEY>-* 的 PR，用来把你修的单接回跟进流程。
+ * 只认交接简报（since）之后开的、还开着的，或者 since 之后合并的；以前修复用过的分支（exclude）不认。
+ * 机器人开 PR 也用你的 gh 账号，所以不能只看作者：否则会把打回前那次已合并的 PR 接回来。
+ */
+export async function findOwnerPr(
+  gh: Exec,
+  slug: string,
+  key: string,
+  cwd: string,
+  o: { since: string; exclude: string[] },
+): Promise<{ url: string; branch: string } | undefined> {
+  const prs = await ghJson<{ url: string; headRefName: string; state: string; createdAt?: string; mergedAt?: string | null }[]>(
     gh,
-    ['pr', 'list', '--repo', slug, '--author', '@me', '--state', 'all', '--search', key, '--json', 'url,headRefName,state', '--limit', '20'],
+    ['pr', 'list', '--repo', slug, '--author', '@me', '--state', 'all', '--search', key, '--json', 'url,headRefName,state,createdAt,mergedAt', '--limit', '20'],
     cwd,
   );
   const prefix = `fix/${key.toLowerCase()}-`;
-  const hit = prs.find((p) => p.state !== 'CLOSED' && p.headRefName.toLowerCase().startsWith(prefix) && parsePrUrl(p.url));
+  const since = Date.parse(o.since);
+  const excluded = new Set(o.exclude.map((b) => b.toLowerCase()));
+  const after = (t?: string | null) => !!t && Date.parse(t) > since;
+  const hit = prs.find(
+    (p) =>
+      p.headRefName.toLowerCase().startsWith(prefix) &&
+      !excluded.has(p.headRefName.toLowerCase()) &&
+      parsePrUrl(p.url) &&
+      ((p.state === 'OPEN' && after(p.createdAt)) || (p.state === 'MERGED' && after(p.mergedAt))),
+  );
   return hit ? { url: hit.url, branch: hit.headRefName } : undefined;
 }

@@ -45,7 +45,7 @@ describe('buildBrief', () => {
     assert.match(b.slack, /PaywallModal\.tsx#L204/);
     assert.match(b.slack, /桌面端要不要一起改/);
     assert.match(b.slack, /⚠️ 碰到付费墙/);
-    assert.match(b.slack, /claude "\/ticket B2C-5102 /);
+    assert.match(b.slack, /claude '\/ticket B2C-5102 /);
     assert.match(b.slack, /\/data\/briefs\/B2C-5102\.md/);
     assert.match(b.markdown, /^# B2C-5102 交接简报/);
     assert.match(b.markdown, /\[pathfinder-web\/src\/components\/MobileBottomSheet\.tsx:226\]\(https:/);
@@ -55,5 +55,15 @@ describe('buildBrief', () => {
     const b = buildBrief({ ...t, fixOptions: undefined, sensitive: false, affectedRepos: ['pathfinder-web', 'career-takes-web'] }, opts);
     assert.match(b.slack, /\*推荐改法\*：只改手机全屏页/);
     assert.match(b.slack, /⚠️ 跨仓库：pathfinder-web、career-takes-web 都要改/);
+  });
+});
+
+describe('Claude Code 开头不能被 shell 执行', () => {
+  it('标题和路径里的 $() 反引号 引号 都不会跑出单引号', () => {
+    const evil = { ...t, fixOptions: [{ title: `x'; rm -rf ~; echo '$(whoami) \`id\` "q"`, approach: 'a', files: [], tradeoffs: '', recommended: true }] };
+    const b = buildBrief(evil, { ...opts, briefPath: "/data/briefs/it's.md" });
+    const line = b.markdown.split('\n').find((l) => l.startsWith('claude '))!;
+    assert.match(line, /^claude '[^']*'$/, '整行只有一对单引号');
+    assert.doesNotMatch(line, /[`$"\\]/);
   });
 });
