@@ -174,6 +174,8 @@ export interface State {
   myAccountId?: string;
   digest?: DigestState;
   budget?: BudgetState;
+  /** 每天的 AI 用量（最近 90 天，不随预算清零） */
+  usageDaily?: Record<string, import('./budget/usage.js').UsageDay>;
   /** 频道里有人 @ 你时起草的回复，键是 `频道:消息ts` */
   slackDrafts?: Record<string, SlackDraft>;
   /** 部署：主动问过的分支头、上次部署时的 typecheck 错误数、每次部署的进度 */

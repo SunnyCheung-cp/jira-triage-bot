@@ -43,6 +43,7 @@ import { createDeployFlow } from './deploy/flow.js';
 import { runPrechecks } from './deploy/prechecks.js';
 import { deployEnv } from './deploy/run.js';
 import { circleciLog, explainDeployFailure } from './deploy/circleci.js';
+import { renderUsage, usageCsv } from './budget/usage.js';
 import { appendLearnedRules, editsSince, MIN_EDITS_TO_LEARN, proposeRules, recordSend } from './learn/learn.js';
 import type { AssistantAction } from './assistant/assistant.js';
 import { textToAdf } from './jira/adf.js';
@@ -232,11 +233,29 @@ const digest = createDigest({
   scopeJql: scope,
   send: async (text) => {
     const board = store.get().release ? '\n📋 发 `看板` 查看 release 进度' : '';
-    await sendText(`${text}\n${budget.todayLine()}${board}`);
+    const yesterday = shanghaiDate(new Date(Date.now() - 86_400_000));
+    const y = store.get().usageDaily?.[yesterday];
+    const yLine = y ? `\n_昨天花费 $${y.usd.toFixed(2)}（${y.calls} 次调用）· 私信「用量」看明细_` : '';
+    await sendText(`${text}\n${budget.todayLine()}${yLine}${board}`);
   },
 });
 
+// 用量记录是后加的：今天在它之前的花费从预算记录里补上（只有金额，没有 token 明细）
+store.update((s) => {
+  const b = s.budget;
+  if (b && !s.usageDaily?.[b.date]) {
+    (s.usageDaily ??= {})[b.date] = { usd: b.usd, byKind: { ...b.byKind }, byModel: {}, calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 };
+  }
+});
 onCommand(/^(?:budget|预算)$/i, '`预算` 查看今天的 AI 花费', async () => budget.statusText());
+onCommand(/^(?:usage|用量)$/i, '`用量` 今天的 token 和花费明细、最近 7 天、本月合计', async () =>
+  renderUsage(store.get().usageDaily ?? {}, shanghaiDate(new Date()), config.DAILY_BUDGET_USD),
+);
+onCommand(/^(?:usage|用量)\s*(?:export|导出)$/i, '`用量 导出` 把每天的用量导出成 CSV', async () => {
+  const file = join(dataDir, 'usage.csv');
+  await writeFile(file, usageCsv(store.get().usageDaily ?? {}));
+  return `📄 已导出到 \`${file}\`（最近 ${Object.keys(store.get().usageDaily ?? {}).length} 天，每天一行）`;
+});
 let digestTimer: NodeJS.Timeout | undefined;
 
 function startDigest(): void {

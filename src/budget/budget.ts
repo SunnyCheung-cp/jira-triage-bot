@@ -3,6 +3,7 @@ import { logger } from '../logger.js';
 import { shanghaiDate } from '../digest/schedule.js';
 import type { BudgetState, Store, UsageKind } from '../store.js';
 import { costUsd, priceFor, type Prices } from './pricing.js';
+import { addUsage } from './usage.js';
 
 export interface BudgetOptions {
   store: Store;
@@ -42,7 +43,8 @@ export function createBudget(o: BudgetOptions): Budget {
   return {
     record(kind, usage) {
       const m = o.models[kind];
-      const cost = costUsd(usage, priceFor(typeof m === 'function' ? m() : m, o.overrides));
+      const model = typeof m === 'function' ? m() : m;
+      const cost = costUsd(usage, priceFor(model, o.overrides));
       let crossed80 = false;
       let crossed100 = false;
       o.store.update((s) => {
@@ -54,6 +56,8 @@ export function createBudget(o: BudgetOptions): Budget {
           if (!b.warned100 && b.usd >= o.limitUsd) crossed100 = b.warned100 = b.warned80 = true;
         }
         s.budget = b;
+        // 按天留一份（预算每天清零，这份不清）
+        addUsage((s.usageDaily ??= {}), b.date, kind, model, usage, cost);
       });
       const spent = today().usd;
       if (crossed100) {

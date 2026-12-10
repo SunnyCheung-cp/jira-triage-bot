@@ -55,6 +55,7 @@ src/
 ├── fix/pipeline.ts   # worktree → agent → checks → commit → push → PR → Jira comment; resetInterruptedFixes
 ├── budget/pricing.ts # $/MTok per model family, costUsd, MODEL_PRICES parsing
 ├── budget/budget.ts  # daily USD budget: record / blockedReason / alerts at 80% and 100%
+├── budget/usage.ts   # per-day usage history (90 days: USD by kind / model, tokens, calls), 「用量」 report, CSV export
 ├── crash.ts          # uncaught error → DM → exit 1 (launchd restarts)
 ├── envBool.ts        # true/false env parsing (empty = default)
 ├── digest/schedule.ts # pure: Shanghai date, isDigestDue (weekdays ≥ 10:00, once a day)
