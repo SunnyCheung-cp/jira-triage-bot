@@ -75,8 +75,11 @@ export interface AssistantOptions {
   onUsage?: (usage: Usage) => void;
 }
 
-/** chat：Sunny 私信问你；draft：频道里有人 @ Sunny，帮他理解并起草回复；colleague：同事 @ 机器人提问；ticket：Sunny 在频道里让你把讨论建成单 */
-export type AskMode = 'chat' | 'draft' | 'colleague' | 'ticket';
+/**
+ * chat：Sunny 私信问你；draft：频道里有人 @ Sunny，帮他理解并起草回复；colleague：同事 @ 机器人提问；
+ * ticket：Sunny 在频道里让你把讨论建成单；redraft：Sunny 在频道草稿卡的线程里让你改草稿
+ */
+export type AskMode = 'chat' | 'draft' | 'colleague' | 'ticket' | 'redraft';
 
 const MODE_PROMPT: Record<AskMode, string> = {
   chat: '',
@@ -86,6 +89,11 @@ const MODE_PROMPT: Record<AskMode, string> = {
 - slack_reply：替 Sunny 起草一条回复，用和原消息相同的语言，口吻是 Sunny 本人，简短、直接；涉及承诺时间或答应改需求时写得保守，留给 Sunny 改。
 - 如果需要动手（修某个任务、发 Jira 评论、改状态），照常放进 actions。`,
   colleague: '',
+  redraft: `## 这次的任务：改草稿
+Sunny 在一张频道回复草稿卡的线程里，要你按他的意思改这条回复（原消息、当前草稿和他的要求在下面）。
+- slack_reply：改好的**完整**回复（不是改动说明），和原消息同一种语言，口吻是 Sunny 本人。机器人会把它更新到草稿卡上，Sunny 点「发到线程」才会发出。
+- answer：中文一句说明改了什么；有拿不准、需要 Sunny 补充的地方也写在这里。
+- 不要在 answer 里贴草稿全文，也不要说已经发出去了。`,
   ticket: `## 这次的任务：建单
 Sunny 在频道里 @ 你，让你把这个线程里的讨论建成 Jira 单。先读线程（上面的消息）和相关 Jira / 代码，然后：
 - actions 里放一个 { type: 'create_issue', issueType, summary, description }：英文；Bug 写清背景、复现步骤、期望 / 实际，其它类型写清要做什么和验收标准。线程里没提到的细节不要编，写 "TBD"。
@@ -107,6 +115,7 @@ const SYSTEM = `你是 Sunny（前端工程师）在 Slack 私信里的 Jira 助
 - 用中文回答，简洁，先给结论；提到任务写任务号。Slack mrkdwn，不要用 Markdown 标题。
 - 需要事实时先用工具查（jira_issue / jira_search / release_board / local_records），不要凭记忆编。查不到就直说。
 - 涉及代码原因时可以用读代码的工具，引用 仓库/文件:行号。
+- 你不能自己发 Slack 消息，也没有「确认后发到频道」这种功能：不要这样承诺。频道回复草稿要在草稿卡的线程里改，改好会更新到卡片上，由 Sunny 点发送。
 - 你没有任何写权限。要发 Jira 评论、改状态或修复代码，放进 submit_answer 的 actions，Sunny 点确认后机器人才会执行；回答里不要声称已经做了。
 - Sunny 让你建单时，在 actions 里加 { type: 'create_issue', issueType, summary, description }（英文），点确认后才会建。
 - 找到了明确的修复方案时，在 actions 里加 { type: 'fix', issueKey, reason }：Sunny 点「修复」后，机器人会在独立的 worktree 里改代码、跑检查、开 PR 并回复 Jira。不要只告诉他"你自己改"。
@@ -143,12 +152,13 @@ export function createAssistant(o: AssistantOptions): { ask(input: AskInput): Pr
         system = MODE_PROMPT[mode] ? `${base}\n\n${MODE_PROMPT[mode]}` : base;
       }
       // 私信里 user 就是 Sunny；频道里的 user 是同事（消息开头带 <@U…>）
-      const speaker = mode === 'chat' ? 'Sunny' : '同事';
+      // 私信里（包括草稿卡线程）说话的是 Sunny；频道里是同事
+      const speaker = mode === 'chat' || mode === 'redraft' ? 'Sunny' : '同事';
       const context = history.length
         ? `## 这个对话之前的消息\n${history.map((h) => `${h.role === 'user' ? speaker : '机器人'}：${h.text.slice(0, 2000)}`).join('\n')}\n\n`
         : '';
       const keys = issueKeys.length ? `## 这个对话相关的任务\n${issueKeys.join('、')}\n\n` : '';
-      const header = mode === 'colleague' ? '## 同事问' : mode === 'draft' ? '## 频道里的消息' : '## Sunny 现在问';
+      const header = mode === 'colleague' ? '## 同事问' : mode === 'draft' ? '## 频道里的消息' : mode === 'redraft' ? '## 要改的草稿' : '## Sunny 现在问';
       const result = await runAgent({
         llm: o.llm,
         model: o.model,

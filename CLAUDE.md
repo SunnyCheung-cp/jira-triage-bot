@@ -86,6 +86,9 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - Import Block Kit types from `@slack/types` (Bolt does not re-export `KnownBlock`).
 - Only `SLACK_OWNER_USER_ID` may trigger actions; non-owners get an ephemeral refusal. Commands and chat only run in the
   owner's DM (`channel_type === 'im'`) — channel messages are only scanned for "someone @-mentioned the owner".
+- Talking in the DM thread of a channel draft card runs assistant mode `redraft`: its `slack_reply` replaces the draft
+  text and the card is updated in place — the owner still sends it with the card's button. The assistant never claims it
+  can post to Slack itself.
 - Channel answers (`app_mention`, assistant mode `colleague`) are read-only: actions are always dropped, and the prompt
   forbids commitments on the owner's behalf. Drafts for messages that @ the owner are only posted after the owner clicks.
 - Secrets live only in `.env` (git-ignored); add every new variable to `.env.example` and `config.ts`.

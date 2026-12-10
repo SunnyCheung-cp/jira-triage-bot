@@ -180,3 +180,25 @@ describe('建单', () => {
     assert.deepEqual(r.actions, []);
   });
 });
+
+describe('改频道回复草稿（redraft）', () => {
+  it('在草稿卡线程里：线程消息标成 Sunny，改好的完整草稿放 slack_reply', async () => {
+    const t = setup([[use('submit_answer', { answer: '改成由你来同步和部署', slack_reply: "@Elva Wang I'll sync the latest NYS code myself." })]]);
+    const r = await t.assistant.ask({
+      question: '原消息：Elva: can Vishal sync the code?\n当前草稿：Vishal will do it.\nSunny 的要求：改成我自己来',
+      history: [{ role: 'user', text: '我自己同步' }],
+      issueKeys: [],
+      mode: 'redraft',
+    });
+    assert.equal(r.slackReply, "@Elva Wang I'll sync the latest NYS code myself.");
+    const prompt = JSON.stringify(t.llm.requests[0]!.messages[0]);
+    assert.match(prompt, /Sunny：我自己同步/, '线程里是 Sunny 在说话');
+    assert.match(t.llm.requests[0]!.system, /改草稿/);
+  });
+
+  it('提示词明确：机器人自己不能发 Slack 消息，不准说「确认后会发」', async () => {
+    const t = setup([[use('submit_answer', { answer: 'ok' })]]);
+    await t.assistant.ask({ question: 'q', history: [], issueKeys: [] });
+    assert.match(t.llm.requests[0]!.system, /不能自己发 Slack 消息/);
+  });
+});

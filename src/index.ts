@@ -1529,6 +1529,33 @@ if (assistant) {
       return;
     }
     const placeholder = await postInThread(thread, '🤔 想一下…');
+    // 在频道草稿卡的线程里说话：是要改这条草稿，改好直接更新到卡片上
+    const draft = Object.values(store.get().slackDrafts ?? {}).find((d) => d.card?.channel === channel && d.card.ts === threadTs);
+    if (draft && !draft.sentAt && !draft.ignoredAt) {
+      let r: Awaited<ReturnType<typeof assistant.ask>>;
+      try {
+        r = await assistant.ask({
+          question: `#${draft.channelName} 里 ${draft.from} 的原消息：${draft.original}\n\n当前草稿：${draft.text || '（还没有）'}\n\nSunny 的要求：${text}`,
+          history,
+          issueKeys,
+          mode: 'redraft',
+        });
+      } catch (err) {
+        await updateText(placeholder, `❌ 助手出错：${String(err).slice(0, 500)}`);
+        return;
+      }
+      if (!r.slackReply) {
+        await updateText(placeholder, r.answer);
+        return;
+      }
+      store.update((s) => {
+        const d = s.slackDrafts?.[draft.id];
+        if (d && !d.sentAt) Object.assign(d, { text: r.slackReply!, aiText: r.slackReply! });
+      });
+      await updateSlackDraft(store.get().slackDrafts![draft.id]!);
+      await updateText(placeholder, `${r.answer}\n✅ 已更新上面的草稿卡，点卡片上的「📤 发到线程」发出去（也可以再点「✏️ 编辑」改）。`);
+      return;
+    }
     let result: Awaited<ReturnType<typeof assistant.ask>>;
     try {
       result = await assistant.ask({ question: text, history, issueKeys });
