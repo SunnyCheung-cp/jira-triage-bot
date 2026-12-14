@@ -91,8 +91,14 @@ describe('上线检查：QA 用例', () => {
     const base = deps();
     const withQa = (qa: Awaited<ReturnType<NonNullable<Parameters<typeof runChecklist>[0]['qa']>>>) => ({ ...base, qa: async () => qa });
     const find = async (d: Parameters<typeof runChecklist>[0]) => (await runChecklist(d)).find((i) => i.label === 'QA 用例都通过了')!;
-    assert.equal((await find(withQa({ autoPass: 2, auto: 2, manualPass: 1, manual: 1, failed: [], without: [] }))).state, 'ok');
-    const bad = await find(withQa({ autoPass: 1, auto: 2, manualPass: 0, manual: 1, failed: ['QA-2'], without: ['B2C-9'] }));
+    assert.equal((await find(withQa({ autoPass: 2, auto: 2, manualPass: 1, manual: 1, failed: [], without: [], invalid: [] }))).state, 'ok');
+    const invalid = await find(withQa({ autoPass: 2, auto: 2, manualPass: 1, manual: 1, failed: [], without: [], invalid: ['QA-7'] }));
+    assert.equal(invalid.state, 'bad', '格式不对的用例不能让这一项变成 ✅');
+    assert.match(invalid.detail!, /QA-7 格式不对/);
+    const jiraDown = await find({ ...base, qa: async () => { throw new Error('Jira 503'); } });
+    assert.equal(jiraDown.state, 'skip');
+    assert.match(jiraDown.detail!, /Jira 503/);
+    const bad = await find(withQa({ autoPass: 1, auto: 2, manualPass: 0, manual: 1, failed: ['QA-2'], without: ['B2C-9'], invalid: [] }));
     assert.equal(bad.state, 'bad');
     assert.match(bad.detail!, /自动 1 \/ 2 · 手动 0 \/ 1/);
     assert.match(bad.detail!, /QA-2 没过/);

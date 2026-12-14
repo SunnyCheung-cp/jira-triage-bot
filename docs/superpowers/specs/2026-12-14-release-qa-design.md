@@ -39,7 +39,7 @@ Sunny 要的流程：**每个 release 开工前先读需求、分析清楚，同
 |----|--------|------|-------|----------|-------|--------|-------|--------|
 | QA-1 | B2C-5102 | Pricing shows the sale strip | Open /pricing | "New Year Sale" and "Ends in" are visible | 2,3 | desktop,phone | auto:page /pricing "New Year Sale" "Ends in" | |
 | QA-2 | B2C-5031 | Paywall view carries the price | Open the paywall from Payment History | CT_Paywall_View has plan_price_usd=19.99 | 2 | phone | manual | |
-| QA-3 | B2C-5033 | Promotion id on the home page view | Open / | CT_Home_View has promotion_id | 2,3 | desktop | auto:event / CT_Home_View promotion_id | |
+| QA-3 | B2C-5033 | Promotion id on the home page view | Open / | $mp_web_page_view has promotion_id | 2,3 | desktop | auto:event / $mp_web_page_view promotion_id | |
 ```
 
 - 英文写（QA 和 PM 读）；一行一条；`Ticket` 是子单号。
@@ -87,4 +87,13 @@ Sunny 要的流程：**每个 release 开工前先读需求、分析清楚，同
 
 - Markdown 表格解析（单元格里的 `|` 要转义）、用例 → 子单的映射、`Result` 回填。
 - `auto:event` 复用 E2E 工具的请求解析（`tests/utils/` 里的 Mixpanel / GA4 parser）。
-- 截图保存位置（`data/qa/<date>/QA-n-<stage>-<device>.png`）和是否发到 Slack（失败的发，通过的不发）。
+- 截图保存位置：`data/qa/<date>/QA-n-<stage>-<device>.png`；失败的截图在线程里列出文件路径（上传图片要额外的 Slack 权限，v1 不做）。
+
+## 审查后的修正（2026-12-14）
+
+- 结果每跑完一条就输出一行，超时也保留已经跑完的；总超时按组合数放宽（每个约 1 分钟，至少 15 分钟）。
+- 页面等 `load` 而不是 `networkidle`；文字比对不区分大小写；跳转到别的域名算失败；手机用 iPhone 13 的设备参数。
+- 埋点最多等 12 秒（mixpanel 5 秒批量发送），任何一条名字和参数都对就算过。
+- 看板文字只读（助手和判断 Agent 也会读）；回填只在轮询刷新看板时做，所有回填排成一队，写临时文件再改名。
+- 格式不对的用例、重复的 ID、`## QA cases` 下没有表格都会报出来，并算作没通过；查 Jira 出错时上线检查显示「没检查」。
+- 用例列表通过临时文件传给脚本（环境变量只有 `PATH`、`HOME`、`QA_RUNS_FILE`、`QA_SHOTS`）；E2E 开关关掉时 QA 用例照常跑。

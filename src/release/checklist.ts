@@ -105,13 +105,20 @@ export async function runChecklist(d: ChecklistDeps): Promise<CheckItem[]> {
   );
 
   if (d.qa) {
-    const p = await d.qa().catch(() => undefined);
-    if (!p) items.push({ label: 'QA 用例都通过了', state: 'bad', detail: '没找到这个 release 的文档（docs/releases/，开头写 Release: KEY），先跑 /release' });
+    // 读文档 / 查 Jira 出错是「没检查」，和「没有文档」分开说
+    const got = await d.qa().then(
+      (p) => ({ p }),
+      (err: unknown) => ({ err: err instanceof Error ? err.message : String(err) }),
+    );
+    if ('err' in got) items.push({ label: 'QA 用例都通过了', state: 'skip', detail: `没检查：${got.err}` });
+    else if (!got.p) items.push({ label: 'QA 用例都通过了', state: 'bad', detail: '没找到这个 release 的文档（docs/releases/，开头写 Release: KEY），先跑 /release' });
     else {
-      const allPass = p.autoPass === p.auto && p.manualPass === p.manual && !p.without.length;
+      const p = got.p;
+      const allPass = p.autoPass === p.auto && p.manualPass === p.manual && !p.without.length && !p.invalid.length;
       const detail = [
         `自动 ${p.autoPass} / ${p.auto} · 手动 ${p.manualPass} / ${p.manual}`,
         ...(p.failed.length ? [`${p.failed.join('、')} 没过`] : []),
+        ...(p.invalid.length ? [`${p.invalid.join('、')} 格式不对，没法跑`] : []),
         ...(p.without.length ? [`${p.without.join('、')} 没有用例`] : []),
       ].join('；');
       items.push({ label: 'QA 用例都通过了', state: allPass ? 'ok' : 'bad', detail });

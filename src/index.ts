@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
@@ -376,40 +376,56 @@ onCommand(/^(?:digest|汇总)$/i, '`汇总` 立即发一次待处理汇总', asy
 });
 
 /** release 看板：原地更新私信里同一条消息；move 时删掉旧的、在最底部重发 */
+/** 过了 QA：QA PASSED 及之后，或者已关闭 */
+const passedQa = (i: { fields: { status?: { name: string; statusCategory?: { key: string } } } }) =>
+  i.fields.status?.statusCategory?.key === 'done' || ['qa passed', 'in prod', 'closed'].includes((i.fields.status?.name ?? '').toLowerCase());
+
+/** 看板文字（只读：助手、判断 Agent 也会调用，不能在这里写任何东西） */
 async function boardText(): Promise<string | undefined> {
+  return (await boardData())?.text;
+}
+
+async function boardData(): Promise<{ text: string; children: Awaited<ReturnType<JiraClient['search']>> } | undefined> {
   const release = store.get().release;
   if (!jira || !release) return undefined;
   const [parent, children] = await Promise.all([jira.getIssue(release.key), jira.search(`parent = ${release.key}`, 500)]);
-  // 子单全部过了 QA（QA PASSED 及之后 / 关闭）：发一次上线检查
-  const passed = (i: (typeof children)[number]) => i.fields.status?.statusCategory?.key === 'done' || ['qa passed', 'in prod', 'closed'].includes((i.fields.status?.name ?? '').toLowerCase());
-  if (children.length && children.every(passed) && !release.checklistSent?.includes('qa')) {
-    store.update((s) => {
-      if (s.release) s.release.checklistSent = [...(s.release.checklistSent ?? []), 'qa'];
-    });
-    void sendText(`🎉 ${release.key} 的子单都过了 QA，跑一遍上线检查：`)
-      .then(() => sendChecklist())
-      .catch((err: unknown) => logger.error({ err }, '发上线检查失败'));
-  }
-  // 过了 QA 的子单：它的手动用例填 ✅；看板上加一行用例通过率
-  await markManualPassed(children.filter(passed).map((c) => c.key)).catch((err: unknown) => logger.warn({ err }, '回填手动用例失败'));
+  // 看板上加一行用例通过率
   const qa = await releaseQa().catch(() => undefined);
-  const p = qa ? qaProgress(qa.cases, children.map((c) => c.key)) : undefined;
-  const qaLine = p ? `\n🧾 QA 用例：自动 ${p.autoPass} / ${p.auto} · 手动 ${p.manualPass} / ${p.manual}${p.failed.length ? ` · ❌ ${p.failed.join('、')}` : ''}${p.without.length ? ` · ${p.without.length} 张单没有用例` : ''}` : '';
-  return (
+  const p = qa ? qaProgress(qa.cases, children.map((c) => c.key), qa.errors) : undefined;
+  const qaLine = p
+    ? `\n🧾 QA 用例：自动 ${p.autoPass} / ${p.auto} · 手动 ${p.manualPass} / ${p.manual}${p.failed.length ? ` · ❌ ${p.failed.join('、')}` : ''}${p.invalid.length ? ` · ${p.invalid.length} 条格式不对` : ''}${p.without.length ? ` · ${p.without.length} 张单没有用例` : ''}`
+    : '';
+  const text =
     buildBoard({
       release: { key: release.key, title: parent.fields.summary, url: jira.issueUrl(release.key) },
       children,
       state: store.get(),
       now: new Date(),
       issueUrl: (k) => jira!.issueUrl(k),
-    }) + qaLine
-  );
+    }) + qaLine;
+  return { text, children };
+}
+
+/** 看板刷新时顺便做的事：过了 QA 的子单回填手动用例；子单全部过了 QA 时发一次上线检查 */
+async function afterBoardRefresh(children: { key: string; fields: { status?: { name: string; statusCategory?: { key: string } } } }[]): Promise<void> {
+  const release = store.get().release;
+  if (!release) return;
+  await markManualPassed(children.filter(passedQa).map((c) => c.key)).catch((err: unknown) => logger.warn({ err }, '回填手动用例失败'));
+  if (children.length && children.every(passedQa) && !release.checklistSent?.includes('qa')) {
+    store.update((s) => {
+      if (s.release) s.release.checklistSent = [...(s.release.checklistSent ?? []), 'qa'];
+    });
+    await sendText(`🎉 ${release.key} 的子单都过了 QA，跑一遍上线检查：`);
+    await sendChecklist();
+  }
 }
 
 async function refreshBoard(opts: { move?: boolean } = {}): Promise<string | undefined> {
   const release = store.get().release;
-  const text = await boardText();
-  if (!release || text === undefined) return undefined;
+  const data = await boardData();
+  if (!release || !data) return undefined;
+  const text = data.text;
+  void afterBoardRefresh(data.children).catch((err: unknown) => logger.warn({ err }, '看板刷新后的检查失败'));
   let ref = release.board;
   if (ref && opts.move) {
     await deleteMessage(ref).catch(() => undefined);
@@ -705,15 +721,25 @@ const deployFlow = createDeployFlow({
       }
     : {}),
   myAccountId: () => store.get().myAccountId,
-  ...(config.E2E_AFTER_STAGING && existsSync(join(config.WORKSPACE_DIR, 'career-e2e-testing'))
+  ...(existsSync(join(config.WORKSPACE_DIR, 'career-e2e-testing'))
     ? {
         afterStaging: async (thread: MessageRef, tags: string[]) => {
-          await replyInThread(thread, '🧪 跑一遍 STG 的 onboarding 埋点检查（大约 2 分钟）…');
-          const r = await runE2e(realExec, join(config.WORKSPACE_DIR, 'career-e2e-testing'));
-          await replyInThread(thread, r ? summarizeE2e(r) : '⚠️ E2E 跑不起来（career-e2e-testing 没装好？在那个目录跑 `npm run install:all`）');
-          // release 文档里的自动用例：整个 release 的回归
-          const qa = await runReleaseQa({ tag: tags.join(' ') || 'staging' });
-          if (qa) await replyInThread(thread, qa);
+          if (config.E2E_AFTER_STAGING) {
+            try {
+              await replyInThread(thread, '🧪 跑一遍 STG 的 onboarding 埋点检查（大约 2 分钟）…');
+              const r = await runE2e(realExec, join(config.WORKSPACE_DIR, 'career-e2e-testing'));
+              await replyInThread(thread, r ? summarizeE2e(r) : '⚠️ E2E 跑不起来（career-e2e-testing 没装好？在那个目录跑 `npm run install:all`）');
+            } catch (err) {
+              await replyInThread(thread, `⚠️ E2E 没跑成：${String(err).slice(0, 200)}`).catch(() => undefined);
+            }
+          }
+          // release 文档里的自动用例：整个 release 的回归（和 E2E 开关无关）
+          try {
+            const qa = await runReleaseQa({ tag: tags.join(' ') || 'staging' });
+            if (qa) await replyInThread(thread, qa);
+          } catch (err) {
+            await replyInThread(thread, `⚠️ QA 用例没跑成：${String(err).slice(0, 200)}`).catch(() => undefined);
+          }
         },
       }
     : {}),
@@ -750,13 +776,24 @@ async function releaseQa(): Promise<{ path: string; cases: QaCase[]; errors: str
   return { path: doc.path, cases: parsed.cases, errors: parsed.errors };
 }
 
-/** 回填 Result：写之前重新读一遍文件，只改这些 ID 那几格 */
-async function saveQaResults(path: string, results: Record<string, string>): Promise<string[]> {
-  if (!Object.keys(results).length) return [];
-  const fresh = await readFile(path, 'utf8');
-  const w = writeResults(fresh, results);
-  if (w.md !== fresh) await writeFile(path, w.md);
-  return w.missing;
+/** 所有对 release 文档的回填排成一队：读 → 改 → 写不会被另一次回填插进来 */
+let qaWrites: Promise<unknown> = Promise.resolve();
+
+/** 回填 Result：写之前重新读一遍文件，只改这些 ID 那几格；先写临时文件再改名（不会写一半） */
+function saveQaResults(path: string, results: Record<string, string>): Promise<string[]> {
+  if (!Object.keys(results).length) return Promise.resolve([]);
+  const job = qaWrites.then(async () => {
+    const fresh = await readFile(path, 'utf8');
+    const w = writeResults(fresh, results);
+    if (w.md !== fresh) {
+      const tmp = `${path}.bot-${process.pid}.tmp`;
+      await writeFile(tmp, w.md);
+      await rename(tmp, path);
+    }
+    return w.missing;
+  });
+  qaWrites = job.catch(() => undefined);
+  return job;
 }
 
 /** 跑自动用例（全部或某张单的），回填并返回一段摘要；没有文档 / 没有自动用例时返回说明 */
@@ -773,12 +810,15 @@ async function runReleaseQa(o: { ticket?: string; tag: string }): Promise<string
   if (qaRunning) return '⏳ 已经在跑用例了';
   qaRunning = true;
   try {
-    const r = await runQa(realExec, E2E_DIR, runs, join(dataDir, 'qa', shanghaiDate(new Date())));
-    if (!r) return '⚠️ 自动用例跑不起来（career-e2e-testing 没装好？在那个目录跑 `npm run install:all`）';
-    const results = caseResults(cases, r, o.tag, mmdd());
+    const out = await runQa(realExec, E2E_DIR, runs, join(dataDir, 'qa', shanghaiDate(new Date())));
+    if (!out) return '⚠️ 自动用例跑不起来（career-e2e-testing 没装好？在那个目录跑 `npm run install:all`）';
+    // 超时：只回填跑完了的用例（一条用例的组合没跑全就不填）
+    const finished = out.timedOut ? cases.filter((c) => expandRuns(c).length === out.results.filter((x) => x.caseId === c.id).length) : cases;
+    const results = caseResults(finished, out.results, o.tag, mmdd());
     const missing = await saveQaResults(qa.path, results);
-    const shots = r.filter((x) => !x.ok && x.shot).map((x) => x.shot);
-    return `${qaSummary(cases, results)}${shots.length ? `\n_失败截图：${shots.slice(0, 5).map((p) => `\`${p}\``).join(' ')}_` : ''}${missing.length ? `\n⚠️ 文档里找不到 ${missing.join('、')}（跑的时候被改了），这几条没回填` : ''}${notes}`;
+    const shots = out.results.filter((x) => !x.ok && x.shot).map((x) => x.shot);
+    const timedOut = out.timedOut ? `\n⏱ 超时了：跑完 ${out.results.length} / ${runs.length} 个组合，没跑完的用例这次没回填` : '';
+    return `${qaSummary(cases, results)}${timedOut}${shots.length ? `\n_失败截图：${shots.slice(0, 5).map((p) => `\`${p}\``).join(' ')}_` : ''}${missing.length ? `\n⚠️ 文档里找不到 ${missing.join('、')}（跑的时候被改了），这几条没回填` : ''}${notes}`;
   } finally {
     qaRunning = false;
   }
@@ -818,9 +858,11 @@ async function sendChecklist(): Promise<string | undefined> {
     state: () => store.get(),
     qa: async () => {
       const qa = await releaseQa();
-      if (!qa || !jira) return undefined;
+      if (!qa) return undefined;
+      if (!jira) throw new Error('Jira 未启用');
+      // 查 Jira 出错直接抛：上线检查里显示「没检查」，不是「没有文档」
       const children = await jira.search(`parent = ${release.key}`, 500);
-      return qaProgress(qa.cases, children.map((c) => c.key));
+      return qaProgress(qa.cases, children.map((c) => c.key), qa.errors);
     },
   });
   await sendText(renderChecklist(release, release.launchDate, items, new Date()));

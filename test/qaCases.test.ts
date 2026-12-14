@@ -83,13 +83,13 @@ describe('qaProgress / casesForComment', () => {
     const { qaProgress } = await import('../src/qa/cases.js');
     const d = parseQaDoc(DOC);
     const p = qaProgress(d.cases, ['B2C-5102', 'B2C-5031', 'B2C-5033', 'B2C-5104', 'B2C-6000']);
-    assert.deepEqual({ ...p, without: p.without }, { autoPass: 0, auto: 3, manualPass: 1, manual: 1, failed: [], without: ['B2C-6000'] });
+    assert.deepEqual(p, { autoPass: 0, auto: 3, manualPass: 1, manual: 1, failed: [], without: ['B2C-6000'], invalid: [] });
   });
   it('「请验证」评论里的用例（英文，带直达链接）', async () => {
     const { casesForComment } = await import('../src/qa/cases.js');
     const d = parseQaDoc(DOC);
     const t = casesForComment(d.cases.filter((c) => c.ticket === 'B2C-5102'));
-    assert.equal(t, 'Test cases:\n- QA-1 Pricing strip — Expected: "New Year Sale" visible (stage 2,3 · desktop,phone) https://staging.careertakes.ai/pricing?promo_stage=2');
+    assert.equal(t, 'Test cases:\n- QA-1 Pricing strip — Steps: Open /pricing — Expected: "New Year Sale" visible (stage 2,3 · desktop,phone) https://staging.careertakes.ai/pricing?promo_stage=2');
     assert.equal(casesForComment([]), '');
   });
 });
@@ -108,5 +108,43 @@ describe('findReleaseDoc', () => {
     const d = await findReleaseDoc(ws, 'B2C-4971');
     assert.equal(d?.path, join(ws, 'docs', 'releases', 'B2C-4904', 'nys.md'));
     assert.equal(await findReleaseDoc(ws, 'B2C-999'), undefined);
+  });
+});
+
+describe('评审后补的边界情况', () => {
+  it('路径带 # 时 promo_stage 加在 # 前面', () => {
+    const d = parseQaDoc(DOC.replace('auto:page /pricing "New Year Sale" "Ends in"', 'auto:page /pricing#plans "New Year Sale"'));
+    assert.equal(expandRuns(d.cases[0]!)[0]!.url, 'https://staging.careertakes.ai/pricing?promo_stage=2#plans');
+  });
+
+  it('重复的 ID 进 errors，两条都不跑', () => {
+    const dup = DOC.replace('| QA-3 | B2C-5033 |', '| QA-1 | B2C-5033 |');
+    const d = parseQaDoc(dup);
+    assert.ok(!d.cases.some((c) => c.id === 'QA-1'));
+    assert.ok(d.errors.some((e) => /QA-1.*重复/.test(e)));
+  });
+
+  it('有 ## QA cases 但下面没有表格：报出来', () => {
+    const d = parseQaDoc('# X\nRelease: B2C-1\n\n## QA cases\n\nTBD\n\n## Other\n');
+    assert.ok(d.errors.some((e) => /没有表格/.test(e)));
+  });
+
+  it('CRLF 文件：回填后每行还是 CRLF', () => {
+    const crlf = DOC.replace(/\n/g, '\r\n');
+    const { md } = writeResults(crlf, { 'QA-1': 'ok\r\nx', 'QA-2': '✅' });
+    assert.equal(md.split('\r\n').length, crlf.split('\r\n').length);
+    assert.ok(!/[^\r]\n/.test(md), '没有混进 LF');
+    assert.equal(parseQaDoc(md).cases[0]!.result, 'ok x');
+  });
+
+  it('格式不对的用例算进通过率（不能悄悄消失）', async () => {
+    const { qaProgress } = await import('../src/qa/cases.js');
+    const d = parseQaDoc(DOC);
+    assert.deepEqual(qaProgress(d.cases, [], d.errors).invalid, ['QA-5']);
+  });
+
+  it('「请验证」里也写步骤', async () => {
+    const { casesForComment } = await import('../src/qa/cases.js');
+    assert.match(casesForComment(parseQaDoc(DOC).cases.slice(0, 1)), /Steps: Open \/pricing/);
   });
 });

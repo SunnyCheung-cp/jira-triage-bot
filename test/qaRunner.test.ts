@@ -14,22 +14,37 @@ const DOC = `## QA cases
 const { cases } = parseQaDoc(DOC);
 
 describe('runQa', () => {
-  it('在 E2E 目录里跑，只给 PATH / HOME / QA_RUNS / QA_SHOTS；读最后一行 JSON', async () => {
-    let seen: { cwd: string; env?: Record<string, string> } | undefined;
+  const run = { caseId: 'QA-1', url: 'u', device: 'desktop' as const, width: 1440, check: { kind: 'page' as const, path: '/', texts: ['x'] } };
+  it('在 E2E 目录里跑；用例走临时文件，env 只有 PATH / HOME / QA_RUNS_FILE / QA_SHOTS；每条结果一行', async () => {
+    let seen: { cwd: string; env?: Record<string, string>; timeoutMs: number } | undefined;
     const exec: Exec = async (_c, _a, o) => {
-      seen = { cwd: o.cwd, ...(o.env ? { env: o.env } : {}) };
-      return { code: 0, stdout: `[log]\n${JSON.stringify([{ caseId: 'QA-1', url: 'u', device: 'desktop', ok: true }])}\n`, stderr: '', timedOut: false };
+      seen = { cwd: o.cwd, timeoutMs: o.timeoutMs, ...(o.env ? { env: o.env } : {}) };
+      const { readFileSync } = await import('node:fs');
+      assert.equal(JSON.parse(readFileSync(o.env!.QA_RUNS_FILE!, 'utf8'))[0].caseId, 'QA-1');
+      return { code: 0, stdout: `[log]\nQA_RESULT ${JSON.stringify({ caseId: 'QA-1', url: 'u', device: 'desktop', ok: true })}\n`, stderr: '', timedOut: false };
     };
     process.env.SLACK_BOT_TOKEN = 'xoxb-secret';
-    const r = await runQa(exec, '/ws/e2e', [{ caseId: 'QA-1', url: 'u', device: 'desktop', width: 1440, check: { kind: 'page', path: '/', texts: ['x'] } }], '/data/qa');
-    assert.equal(r?.[0]?.ok, true);
+    const r = await runQa(exec, '/ws/e2e', [run], '/data/qa');
+    assert.equal(r?.results[0]?.ok, true);
+    assert.equal(r?.timedOut, false);
     assert.equal(seen!.cwd, '/ws/e2e');
-    assert.deepEqual(Object.keys(seen!.env!).sort(), ['HOME', 'PATH', 'QA_RUNS', 'QA_SHOTS']);
+    assert.deepEqual(Object.keys(seen!.env!).sort(), ['HOME', 'PATH', 'QA_RUNS_FILE', 'QA_SHOTS']);
     assert.ok(!JSON.stringify(seen!.env).includes('xoxb'));
   });
-  it('脚本跑不起来返回 undefined', async () => {
+  it('超时：保留已经跑完的结果，并标出超时；超时按用例数放宽', async () => {
+    let timeout = 0;
+    const exec: Exec = async (_c, _a, o) => {
+      timeout = o.timeoutMs;
+      return { code: 1, stdout: `QA_RESULT ${JSON.stringify({ caseId: 'QA-1', url: 'u', device: 'desktop', ok: true })}\n`, stderr: '', timedOut: true };
+    };
+    const r = await runQa(exec, '/ws/e2e', Array.from({ length: 40 }, () => run), '/d');
+    assert.equal(r?.results.length, 1);
+    assert.equal(r?.timedOut, true);
+    assert.ok(timeout >= 40 * 60_000);
+  });
+  it('一条结果都没有、也没超时：返回 undefined（脚本跑不起来）', async () => {
     const exec: Exec = async () => ({ code: 1, stdout: '', stderr: 'boom', timedOut: false });
-    assert.equal(await runQa(exec, '/ws/e2e', [], '/d'), undefined);
+    assert.equal(await runQa(exec, '/ws/e2e', [run], '/d'), undefined);
   });
 });
 

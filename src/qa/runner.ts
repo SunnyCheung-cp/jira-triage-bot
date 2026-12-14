@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Exec } from '../fix/exec.js';
 import type { QaCase, QaRun } from './cases.js';
 
@@ -17,49 +20,55 @@ export interface QaRunResult {
   shot?: string;
 }
 
-const TIMEOUT_MS = 15 * 60_000;
 
-/** 读 QA_RUNS（JSON），逐个打开，最后一行打印结果 JSON */
+/** 读 QA_RUNS_FILE（JSON），逐个打开；每跑完一条打印一行 `QA_RESULT {...}`（超时也不丢已经跑完的） */
 export const RUNNER_SCRIPT = `
-import { mkdirSync } from 'node:fs';
-import { chromium } from 'playwright';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { chromium, devices } from 'playwright';
 import { createEventCapture } from './tests/utils/cdpInterceptor.js';
 import { blockProductionTraffic, resolveTargetUrl } from './backend/targetGuard.js';
-const runs = JSON.parse(process.env.QA_RUNS || '[]');
+const runs = JSON.parse(readFileSync(process.env.QA_RUNS_FILE, 'utf8'));
 const shots = process.env.QA_SHOTS;
 const target = resolveTargetUrl('https://staging.careertakes.ai');
-const out = [];
+const safe = (s) => String(s).replace(/[^A-Za-z0-9_-]/g, '_');
+const matches = (e, check) => e.eventName === check.event && check.params.every((p) => {
+  const props = e.properties || {};
+  return p.name in props && (p.value === undefined || String(props[p.name]) === p.value);
+});
 const browser = await chromium.launch({ headless: true, timeout: 60000 });
 try {
   for (const r of runs) {
     const res = { caseId: r.caseId, url: r.url, device: r.device, ...(r.stage ? { stage: r.stage } : {}), ok: false };
-    const context = await browser.newContext(r.device === 'phone' ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext(r.device === 'phone' ? { ...devices['iPhone 13'] } : { viewport: { width: 1440, height: 900 } });
     try {
       if (!r.url.startsWith(target + '/')) throw new Error('只允许 STG：' + r.url);
       await blockProductionTraffic(context);
       const capture = createEventCapture();
       capture.attach(context);
       const page = await context.newPage();
-      const resp = await page.goto(r.url, { waitUntil: 'networkidle', timeout: 45000 });
+      // 不等 networkidle：埋点和轮询请求可能让网络一直不空闲
+      const resp = await page.goto(r.url, { waitUntil: 'load', timeout: 45000 });
       const status = resp ? resp.status() : 0;
       if (status >= 400 || status === 0) throw new Error('页面返回 ' + (status || '打不开'));
+      if (new URL(page.url()).origin !== target) throw new Error('跳到了别的地址：' + page.url());
       if (r.check.kind === 'page') {
-        await page.waitForTimeout(1500);
-        const text = await page.evaluate(() => document.body.innerText);
-        const missing = r.check.texts.filter((t) => !text.includes(t));
+        await page.waitForTimeout(2000);
+        // CSS 可能把文字变成大写：不区分大小写
+        const text = (await page.evaluate(() => document.body.innerText)).toLowerCase();
+        const missing = r.check.texts.filter((t) => !text.includes(t.toLowerCase()));
         if (missing.length) throw new Error('没找到 ' + missing.map((t) => JSON.stringify(t)).join('、'));
       } else {
-        const deadline = Date.now() + 5000;
-        let ev;
-        while (Date.now() < deadline) {
-          ev = capture.getEvents().find((e) => e.eventName === r.check.event);
-          if (ev) break;
-          await page.waitForTimeout(250);
+        // mixpanel-browser 默认 5 秒批量发一次：最多等 12 秒；任何一条名字和参数都对就算过
+        const deadline = Date.now() + 12000;
+        while (Date.now() < deadline && !capture.getEvents().some((e) => matches(e, r.check))) await page.waitForTimeout(250);
+        const events = capture.getEvents();
+        if (!events.some((e) => matches(e, r.check))) {
+          const same = events.filter((e) => e.eventName === r.check.event);
+          if (!same.length) throw new Error('没抓到事件 ' + r.check.event);
+          const props = same[0].properties || {};
+          const bad = r.check.params.filter((p) => !(p.name in props) || (p.value !== undefined && String(props[p.name]) !== p.value));
+          throw new Error(r.check.event + ' 的参数不对：' + bad.map((p) => p.name + (p.value !== undefined ? '=' + p.value : '') + '（实际 ' + JSON.stringify(props[p.name]) + '）').join('、'));
         }
-        if (!ev) throw new Error('没抓到事件 ' + r.check.event);
-        const props = ev.properties || ev.params || {};
-        const bad = r.check.params.filter((p) => !(p.name in props) || (p.value !== undefined && String(props[p.name]) !== p.value));
-        if (bad.length) throw new Error(r.check.event + ' 的参数不对：' + bad.map((p) => p.name + (p.value !== undefined ? '=' + p.value : '') + '（实际 ' + JSON.stringify(props[p.name]) + '）').join('、'));
       }
       res.ok = true;
     } catch (err) {
@@ -69,7 +78,7 @@ try {
           mkdirSync(shots, { recursive: true });
           const page = context.pages()[0];
           if (page) {
-            res.shot = shots + '/' + r.caseId + '-' + (r.stage || 'x') + '-' + r.device + '.png';
+            res.shot = shots + '/' + safe(r.caseId) + '-' + (r.stage || 'x') + '-' + r.device + '.png';
             await page.screenshot({ path: res.shot });
           }
         } catch {}
@@ -77,23 +86,38 @@ try {
     } finally {
       await context.close().catch(() => {});
     }
-    out.push(res);
+    console.log('QA_RESULT ' + JSON.stringify(res));
   }
 } finally {
   await browser.close().catch(() => {});
 }
-console.log(JSON.stringify(out));
 `;
 
-export async function runQa(exec: Exec, e2eDir: string, runs: QaRun[], shotsDir: string): Promise<QaRunResult[] | undefined> {
-  // 跑的是脚本 + E2E 仓库里的代码：只给它需要的环境变量
-  const env: Record<string, string> = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', QA_RUNS: JSON.stringify(runs), QA_SHOTS: shotsDir };
-  const r = await exec('node', ['--input-type=module', '-e', RUNNER_SCRIPT], { cwd: e2eDir, timeoutMs: TIMEOUT_MS, env });
-  if (r.code !== 0) return undefined;
+/** 每条最多大约 1 分钟：总超时按用例数放宽（至少 15 分钟） */
+const timeoutFor = (n: number) => Math.max(15 * 60_000, n * 60_000);
+
+export async function runQa(exec: Exec, e2eDir: string, runs: QaRun[], shotsDir: string): Promise<{ results: QaRunResult[]; timedOut: boolean } | undefined> {
+  // 用例列表走临时文件（太多时环境变量会超长）；跑的是脚本 + E2E 仓库里的代码，只给它需要的环境变量
+  const dir = await mkdtemp(join(tmpdir(), 'qa-runs-'));
+  const file = join(dir, 'runs.json');
+  await writeFile(file, JSON.stringify(runs));
   try {
-    return JSON.parse(r.stdout.trim().split('\n').at(-1) ?? '') as QaRunResult[];
-  } catch {
-    return undefined;
+    const env: Record<string, string> = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', QA_RUNS_FILE: file, QA_SHOTS: shotsDir };
+    const r = await exec('node', ['--input-type=module', '-e', RUNNER_SCRIPT], { cwd: e2eDir, timeoutMs: timeoutFor(runs.length), env });
+    const results = r.stdout
+      .split('\n')
+      .filter((l) => l.startsWith('QA_RESULT '))
+      .flatMap((l) => {
+        try {
+          return [JSON.parse(l.slice('QA_RESULT '.length)) as QaRunResult];
+        } catch {
+          return [];
+        }
+      });
+    if (!results.length && !r.timedOut) return undefined;
+    return { results, timedOut: r.timedOut };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

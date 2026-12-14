@@ -50,7 +50,9 @@ function rawCells(line: string): string[] {
 }
 
 const unescape = (s: string) => s.trim().replace(/\\\|/g, '|');
-const escape = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+const escape = (s: string) => s.replace(/\|/g, '\\|').replace(/\r?\n|\r/g, ' ');
+/** CRLF 文件：按行处理时先去掉行尾的 \r，写回时再加上 */
+const splitLines = (md: string) => md.split('\n').map((l) => l.replace(/\r$/, ''));
 const isTableLine = (l: string) => l.trim().startsWith('|');
 const isDivider = (l: string) => /^\s*\|?\s*:?-{2,}/.test(l);
 
@@ -98,11 +100,14 @@ function parseCheck(raw: string): Check | string {
 }
 
 export function parseQaDoc(md: string): { release?: string; cases: QaCase[]; errors: string[] } {
-  const release = /^Release:\s*([A-Z][A-Z0-9]+-\d+)\s*$/m.exec(md)?.[1];
-  const lines = md.split('\n');
+  const release = /^Release:\s*([A-Z][A-Z0-9]+-\d+)\s*\r?$/m.exec(md)?.[1];
+  const lines = splitLines(md);
   const t = locateTable(lines);
   const out: { release?: string; cases: QaCase[]; errors: string[] } = { ...(release ? { release } : {}), cases: [], errors: [] };
-  if (!t) return out;
+  if (!t) {
+    if (lines.some((l) => /^##\s+QA cases\s*$/i.test(l.trim()))) out.errors.push('## QA cases 下面没有表格（每行要以 | 开头）');
+    return out;
+  }
   const missingCols = COLUMNS.filter((c) => t.header[c] === undefined);
   if (missingCols.length) {
     out.errors.push(`QA cases 表缺少列：${missingCols.join(', ')}`);
@@ -137,7 +142,22 @@ export function parseQaDoc(md: string): { release?: string; cases: QaCase[]; err
       result: get('result'),
     });
   }
+  // 重复的 ID：结果会写错行，两条都不跑，报出来
+  const count = new Map<string, number>();
+  for (const c of out.cases) count.set(c.id, (count.get(c.id) ?? 0) + 1);
+  const dup = [...count].filter(([, n]) => n > 1).map(([id]) => id);
+  if (dup.length) {
+    out.cases = out.cases.filter((c) => !dup.includes(c.id));
+    for (const id of dup) out.errors.push(`${id}：ID 重复了，改成不同的 ID`);
+  }
   return out;
+}
+
+/** STG 上的地址；有阶段时加 promo_stage（用 URL 拼，# 后面的锚点不受影响） */
+function stageUrl(path: string, stage?: number): string {
+  const u = new URL(path, STG);
+  if (stage) u.searchParams.set('promo_stage', String(stage));
+  return u.toString();
 }
 
 /** 一条用例要打开的页面：每个阶段 × 设备一次；手动用例不跑 */
@@ -148,7 +168,7 @@ export function expandRuns(c: QaCase): QaRun[] {
   return stages.flatMap((stage) =>
     c.devices.map((device) => ({
       caseId: c.id,
-      url: `${STG}${check.path}${stage ? `${check.path.includes('?') ? '&' : '?'}promo_stage=${stage}` : ''}`,
+      url: stageUrl(check.path, stage),
       ...(stage ? { stage } : {}),
       device,
       width: device === 'phone' ? 390 : 1440,
@@ -159,7 +179,8 @@ export function expandRuns(c: QaCase): QaRun[] {
 
 /** 只替换这些 ID 那一行的 Result 格子；其它行、其它列原样不动。找不到的 ID 返回在 missing 里 */
 export function writeResults(md: string, results: Record<string, string>): { md: string; missing: string[] } {
-  const lines = md.split('\n');
+  const raw = md.split('\n');
+  const lines = splitLines(md);
   const t = locateTable(lines);
   if (!t || t.header.id === undefined || t.header.result === undefined) return { md, missing: Object.keys(results) };
   const done = new Set<string>();
@@ -169,10 +190,11 @@ export function writeResults(md: string, results: Record<string, string>): { md:
     if (!(id in results)) continue;
     while (cells.length <= t.header.result + 1) cells.push('');
     cells[t.header.result] = ` ${escape(results[id]!)} `;
-    lines[n] = cells.join('|');
+    // 只换这一行；原来是 CRLF 的保留 \r
+    raw[n] = cells.join('|') + (raw[n]!.endsWith('\r') ? '\r' : '');
     done.add(id);
   }
-  return { md: lines.join('\n'), missing: Object.keys(results).filter((id) => !done.has(id)) };
+  return { md: raw.join('\n'), missing: Object.keys(results).filter((id) => !done.has(id)) };
 }
 
 export interface QaProgress {
@@ -184,10 +206,12 @@ export interface QaProgress {
   failed: string[];
   /** 这些子单一条用例都没有 */
   without: string[];
+  /** 格式不对、没法跑的用例（ID，没有 ID 的写原因） */
+  invalid: string[];
 }
 
 /** 通过率（看板、上线检查用）；tickets = release 的子单号 */
-export function qaProgress(cases: QaCase[], tickets: string[]): QaProgress {
+export function qaProgress(cases: QaCase[], tickets: string[], errors: string[] = []): QaProgress {
   const auto = cases.filter((c) => c.check.kind !== 'manual');
   const manual = cases.filter((c) => c.check.kind === 'manual');
   const ok = (c: QaCase) => c.result.startsWith('✅');
@@ -199,6 +223,7 @@ export function qaProgress(cases: QaCase[], tickets: string[]): QaProgress {
     manual: manual.length,
     failed: cases.filter((c) => c.result.startsWith('❌')).map((c) => c.id),
     without: tickets.filter((t) => !covered.has(t)),
+    invalid: [...new Set(errors.map((e) => e.split('：')[0]!))],
   };
 }
 
@@ -208,7 +233,7 @@ export function casesForComment(cases: QaCase[]): string {
   const line = (c: QaCase) => {
     const where = [c.stages.length ? `stage ${c.stages.join(',')}` : '', c.devices.join(',')].filter(Boolean).join(' · ');
     const link = c.check.kind !== 'manual' ? expandRuns(c)[0]?.url : undefined;
-    return `- ${c.id} ${c.title} — Expected: ${c.expected} (${where})${link ? ` ${link}` : ''}`;
+    return `- ${c.id} ${c.title} — Steps: ${c.steps} — Expected: ${c.expected} (${where})${link ? ` ${link}` : ''}`;
   };
   return ['Test cases:', ...cases.map(line)].join('\n');
 }
