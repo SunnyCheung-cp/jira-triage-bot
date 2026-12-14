@@ -26,6 +26,7 @@ src/
 ├── jira/changes.ts   # pure: what counts as a meaningful change
 ├── notify/notice.ts  # routeChange (notice vs analyze), notice lines, thread continuation, latest activity
 ├── release/board.ts  # release board text grouped by workflow status
+├── release/checklist.ts # launch checklist (staging up to date, prod env equal across repos, sale window back to prod, QA, open PRs) + 7/3/1-day reminders
 ├── release/todo.ts   # my follow-up list (decide / waiting on others / fixing / deferred / mine) + nudge text
 ├── deploy/*.ts       # deploy cards: status vs tags (deploy.ts), prechecks (env via S3, typecheck, ESLint), tag → CircleCI → smoke (run.ts), flow + cards (flow.ts), CircleCI log + AI explanation
 ├── devlog/devlog.ts  # daily devlog: collect today's commits / PRs / Jira / bot log (read-only), draft, Markdown → mrkdwn
@@ -165,6 +166,11 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
   snapshots the commits it shows; clicks deploy exactly those (retry re-tags the failed env's commit). CircleCI is read from
   the combined commit status, matching the exact context (`ci/circleci: build-<env>-ct`). The typecheck baseline is only
   saved after an env deploys. `aws s3 cp` (read-only, env comparison) runs with the bot's environment — it executes no repo code.
+- After a staging deploy, `E2E_AFTER_STAGING` runs `career-e2e-testing`'s onboarding suite (STG only, guarded by the tool)
+  with a minimal env (`PATH`, `HOME`, `TARGET_URL`, `HEADLESS` — never the bot's secrets) and posts the analytics result in
+  the deploy thread. The bot never edits that repo.
+- Launch checklist (`上线检查`, `上线日期 YYYY-MM-DD`): read-only checks; also sent 7 / 3 / 1 days before the launch date at
+  10:00 and once when every release sub-issue has passed QA. Production env files are only read (S3), never written.
 - Devlog (`DEVLOG_CHANNEL`, `devlog/flow.ts`): weekdays 18:00 the bot drafts `devlog/<date>.md` and DMs a card; it only
   posts to the channel (as the bot, scheduled 18:30 or now) after the owner clicks. The file is the source of truth (long
   devlogs are edited there); a devlog that is scheduled / sent, or a file the bot didn't write, is never overwritten.

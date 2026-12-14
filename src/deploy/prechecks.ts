@@ -9,8 +9,8 @@ import type { DeployTarget } from './run.js';
 /** 两个仓库必须一样的 env 变量（大促窗口、优惠码、promotion_id） */
 export const SHARED_ENV_KEYS = ['VITE_NEW_YEAR_SALE_START_DATE', 'VITE_NEW_YEAR_SALE_END_DATE', 'VITE_NEW_YEAR_SALE_PROMO_CODE', 'VITE_PROMOTION_ID'];
 
-/** CircleCI 部署时下载的 env 文件（.circleci/config.yml） */
-const ENV_FILES: Record<DeployEnv, { 'career-takes-web': string; 'pathfinder-web': string }> = {
+/** CircleCI 部署时下载的 env 文件（.circleci/config.yml）；prod 只读，用在上线检查 */
+const ENV_FILES: Record<DeployEnv | 'prod', { 'career-takes-web': string; 'pathfinder-web': string }> = {
   dev: {
     'career-takes-web': 's3://s3-dev-edkey-environment-variables/env_vars_careertakes_web.env',
     'pathfinder-web': 's3://s3-dev-edkey-environment-variables/env_vars_careertakes_web_career.env',
@@ -19,7 +19,17 @@ const ENV_FILES: Record<DeployEnv, { 'career-takes-web': string; 'pathfinder-web
     'career-takes-web': 's3://s3-staging-edkey-environment-variables/env_vars_careertakes_web.env',
     'pathfinder-web': 's3://s3-staging-edkey-environment-variables/env_vars_careertakes_web_career.env',
   },
+  prod: {
+    'career-takes-web': 's3://s3-prod-edkey-environment-variables/env_vars_careertakes_web.env',
+    'pathfinder-web': 's3://s3-prod-edkey-environment-variables/env_vars_careertakes_web_career.env',
+  },
 };
+
+/** 读 S3 上的 env 文件（只读，需要本机有 AWS 凭证）；读不到返回 undefined */
+export async function readEnvFile(exec: Exec, env: DeployEnv | 'prod', repo: 'career-takes-web' | 'pathfinder-web', cwd: string): Promise<string | undefined> {
+  const r = await exec('aws', ['s3', 'cp', ENV_FILES[env][repo], '-'], { cwd, timeoutMs: 60_000 }).catch(() => undefined);
+  return r?.code === 0 ? r.stdout : undefined;
+}
 
 function parseEnv(text: string): Map<string, string> {
   const m = new Map<string, string>();
@@ -102,12 +112,7 @@ export async function runPrechecks(d: PrecheckDeps, env: DeployEnv, targets: (De
   }
 
   // 两个 ct 仓库共享的 env：读 S3（需要本机有 AWS 凭证）
-  const files = ENV_FILES[env];
-  const read = async (url: string) => {
-    const r = await d.exec('aws', ['s3', 'cp', url, '-'], { cwd: d.workspaceDir, timeoutMs: 60_000 }).catch(() => undefined);
-    return r?.code === 0 ? r.stdout : undefined;
-  };
-  const [ct, pf] = await Promise.all([read(files['career-takes-web']), read(files['pathfinder-web'])]);
+  const [ct, pf] = await Promise.all([readEnvFile(d.exec, env, 'career-takes-web', d.workspaceDir), readEnvFile(d.exec, env, 'pathfinder-web', d.workspaceDir)]);
   if (ct === undefined || pf === undefined) out.notes.push(`没检查 ${env} 的 env（读不到 S3，本机可能没有 AWS 凭证）`);
   else {
     const diff = envMismatch(ct, pf);

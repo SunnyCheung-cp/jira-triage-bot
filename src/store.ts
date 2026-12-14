@@ -215,7 +215,15 @@ export interface State {
   /** 范围外被 @ 时已经提醒过的评论 id（去重，最多 500 个） */
   mentionsSeen?: string[];
   /** 当前监控的 release 主任务：它下面的子任务不管分配给谁都会被监控 */
-  release?: { key: string; setAt: string; board?: { channel: string; ts: string } };
+  release?: {
+    key: string;
+    setAt: string;
+    board?: { channel: string; ts: string };
+    /** 上线日期（上海，YYYY-MM-DD）：上线前 7 / 3 / 1 天发上线检查 */
+    launchDate?: string;
+    /** 已经发过的上线检查提醒（'7' / '3' / '1' / 'qa'） */
+    checklistSent?: string[];
+  };
   /** 上次成功轮询的开始时间（ISO） */
   lastPollAt?: string;
   issues: Record<string, IssueRecord>;

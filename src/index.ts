@@ -41,7 +41,8 @@ import { collectCommits, draftDevlog } from './devlog/devlog.js';
 import { createDevlogFlow } from './devlog/flow.js';
 import { DEPLOY_REPOS, deployStatus, type DeployRepo } from './deploy/deploy.js';
 import { createDeployFlow } from './deploy/flow.js';
-import { runPrechecks } from './deploy/prechecks.js';
+import { readEnvFile, runPrechecks } from './deploy/prechecks.js';
+import { checklistReminderDue, renderChecklist, runChecklist } from './release/checklist.js';
 import { deployEnv } from './deploy/run.js';
 import { circleciLog, explainDeployFailure } from './deploy/circleci.js';
 import { runE2e, summarizeE2e } from './deploy/e2e.js';
@@ -272,6 +273,15 @@ function startDigest(): void {
       });
       queueSweep('每日 9:30 扫一遍');
     }
+    // 上线前 7 / 3 / 1 天 10:00 发上线检查
+    const rel = store.get().release;
+    const slot = rel?.launchDate ? checklistReminderDue(rel.launchDate, new Date(), rel.checklistSent ?? []) : undefined;
+    if (slot) {
+      store.update((s) => {
+        if (s.release) s.release.checklistSent = [...(s.release.checklistSent ?? []), slot];
+      });
+      void sendChecklist().catch((err: unknown) => logger.error({ err }, '发上线检查失败'));
+    }
     // 工作日 18:00 起草日报（Mac 睡着错过的，醒来当天补上）
     if (llm && config.DEVLOG_CHANNEL && isDueAt(new Date(), 18, store.get().autopilot?.lastDevlogDate)) {
       const today = shanghaiDate(new Date());
@@ -367,6 +377,16 @@ async function boardText(): Promise<string | undefined> {
   const release = store.get().release;
   if (!jira || !release) return undefined;
   const [parent, children] = await Promise.all([jira.getIssue(release.key), jira.search(`parent = ${release.key}`, 500)]);
+  // 子单全部过了 QA（QA PASSED 及之后 / 关闭）：发一次上线检查
+  const passed = (i: (typeof children)[number]) => i.fields.status?.statusCategory?.key === 'done' || ['qa passed', 'in prod', 'closed'].includes((i.fields.status?.name ?? '').toLowerCase());
+  if (children.length && children.every(passed) && !release.checklistSent?.includes('qa')) {
+    store.update((s) => {
+      if (s.release) s.release.checklistSent = [...(s.release.checklistSent ?? []), 'qa'];
+    });
+    void sendText(`🎉 ${release.key} 的子单都过了 QA，跑一遍上线检查：`)
+      .then(() => sendChecklist())
+      .catch((err: unknown) => logger.error({ err }, '发上线检查失败'));
+  }
   return buildBoard({
     release: { key: release.key, title: parent.fields.summary, url: jira.issueUrl(release.key) },
     children,
@@ -700,6 +720,37 @@ void deployFlow.resetInterrupted().catch((err: unknown) => logger.warn({ err }, 
 onCommand(/^(?:deploy|部署)$/i, '`部署` 看 release 分支有没有没部署的提交，发部署卡（dev / staging；生产环境永远手动）', async () => {
   if (!deployRepos().length) return '还不能部署：要配好 FIX_BASE_<REPO>（release 分支），并且能读到仓库的 GitHub 地址';
   return (await deployFlow.ask(true)) ?? '';
+});
+
+// ---- 上线检查：能自动核对的都核对；生产部署永远手动 ----
+async function sendChecklist(): Promise<string | undefined> {
+  const release = store.get().release;
+  if (!release) return '还没有监控 release。发 `监控 B2C-xxxx` 开始。';
+  const items = await runChecklist({
+    status: async () => Promise.all(deployRepos().map((r) => deployStatus(realExec, r, config.WORKSPACE_DIR))),
+    readEnv: (env, repo) => readEnvFile(realExec, env, repo, config.WORKSPACE_DIR),
+    children: async () => (jira ? jira.search(`parent = ${release.key}`, 500) : Promise.reject(new Error('Jira 未启用'))),
+    openPrs: async () =>
+      Promise.all(
+        deployRepos().map(async (r) => {
+          const out = await realExec('gh', ['pr', 'list', '--repo', r.slug, '--base', r.branch, '--state', 'open', '--json', 'number,title,url'], { cwd: config.WORKSPACE_DIR, timeoutMs: 60_000 });
+          if (out.code !== 0) throw new Error(out.stderr);
+          return { repo: r.repo, prs: JSON.parse(out.stdout) as { number: number; title: string; url: string }[] };
+        }),
+      ),
+    state: () => store.get(),
+  });
+  await sendText(renderChecklist(release, release.launchDate, items, new Date()));
+  return undefined;
+}
+
+onCommand(/^(?:checklist|上线检查)$/i, '`上线检查` 上线前检查：staging 最新、两个仓库的生产 env、大促时间改回来没有、子单都过了 QA、没合并的 PR', async () => (await sendChecklist()) ?? '');
+onCommand(/^(?:launch|上线日期)\s+(\d{4}-\d{2}-\d{2})$/, '`上线日期 2027-01-04` 设定当前 release 的上线日期（上线前 7 / 3 / 1 天 10:00 发上线检查）', async (date) => {
+  if (!store.get().release) return '还没有监控 release。发 `监控 B2C-xxxx` 开始。';
+  store.update((s) => {
+    if (s.release) Object.assign(s.release, { launchDate: date, checklistSent: [] });
+  });
+  return `📅 ${store.get().release!.key} 上线日期设为 ${date}，上线前 7 / 3 / 1 天的 10:00 会发上线检查`;
 });
 
 onCommand(/^(?:devlog|日报)$/i, '`日报` 立即起草今天的日报（工作日 18:00 也会自动起草）', async () => (await draftTodayDevlog(shanghaiDate(new Date()), false)) ?? '');
