@@ -70,6 +70,8 @@ const schema = z.object({
   DEVLOG_CHANNEL: z.string().default('dev-log-sunny'),
   /** CircleCI 个人 token（只读）：部署失败时读失败步骤的日志让 AI 解释；不填就只给 job 链接 */
   CIRCLECI_TOKEN: z.string().optional(),
+  /** staging 部署成功后跑 career-e2e-testing（onboarding 埋点检查，只访问 STG） */
+  E2E_AFTER_STAGING: boolean(true),
   /** 单次修复的上限：轮数、累计输入 token */
   FIX_MAX_TURNS: z.coerce.number().int().min(3).max(100).default(40),
   FIX_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(3_000_000),

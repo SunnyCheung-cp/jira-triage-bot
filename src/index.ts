@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
@@ -43,6 +44,7 @@ import { createDeployFlow } from './deploy/flow.js';
 import { runPrechecks } from './deploy/prechecks.js';
 import { deployEnv } from './deploy/run.js';
 import { circleciLog, explainDeployFailure } from './deploy/circleci.js';
+import { runE2e, summarizeE2e } from './deploy/e2e.js';
 import { renderUsage, usageCsv } from './budget/usage.js';
 import { appendLearnedRules, editsSince, MIN_EDITS_TO_LEARN, proposeRules, recordSend } from './learn/learn.js';
 import type { AssistantAction } from './assistant/assistant.js';
@@ -673,6 +675,15 @@ const deployFlow = createDeployFlow({
       }
     : {}),
   myAccountId: () => store.get().myAccountId,
+  ...(config.E2E_AFTER_STAGING && existsSync(join(config.WORKSPACE_DIR, 'career-e2e-testing'))
+    ? {
+        afterStaging: async (thread: MessageRef) => {
+          await replyInThread(thread, '🧪 跑一遍 STG 的 onboarding 埋点检查（大约 2 分钟）…');
+          const r = await runE2e(realExec, join(config.WORKSPACE_DIR, 'career-e2e-testing'));
+          await replyInThread(thread, r ? summarizeE2e(r) : '⚠️ E2E 跑不起来（career-e2e-testing 没装好？在那个目录跑 `npm run install:all`）');
+        },
+      }
+    : {}),
   ui: {
     card: (text, blocks) => sendBlocks(text, blocks),
     block: (thread, text, blocks) => postBlocksInThread(thread, text, blocks),

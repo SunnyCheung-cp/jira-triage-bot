@@ -88,6 +88,7 @@ function setup(o: Opts = {}) {
     myAccountId: () => 'me',
     log: () => undefined,
     date: () => '2026-12-10',
+    afterStaging: async () => void events.push('e2e'),
   });
   const runId = () => Object.keys(store.get().deploy?.runs ?? {}).at(-1)!;
   const act = async (a: Parameters<typeof flow.act>[1]) => {
@@ -218,5 +219,20 @@ describe('createDeployFlow', () => {
     await t.flow.ask(true);
     await t.act('skip');
     assert.match(await t.act('staging'), /已经结束/);
+  });
+});
+
+describe('staging 部署后跑 E2E', () => {
+  it('只在 staging 部署成功后跑一次；dev 和失败时不跑', async () => {
+    const ok = setup();
+    await ok.flow.ask(true);
+    await ok.act('dev');
+    assert.ok(!ok.events.includes('e2e'));
+    await ok.act('promote');
+    assert.equal(ok.events.filter((e) => e === 'e2e').length, 1);
+    const bad = setup({ results: { staging: [{ ok: false, repo: 'pathfinder-web', stage: 'ci', reason: 'x' }] } });
+    await bad.flow.ask(true);
+    await bad.act('staging');
+    assert.ok(!bad.events.includes('e2e'));
   });
 });
