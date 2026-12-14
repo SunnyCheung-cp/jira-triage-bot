@@ -174,3 +174,41 @@ export function writeResults(md: string, results: Record<string, string>): { md:
   }
   return { md: lines.join('\n'), missing: Object.keys(results).filter((id) => !done.has(id)) };
 }
+
+export interface QaProgress {
+  autoPass: number;
+  auto: number;
+  manualPass: number;
+  manual: number;
+  /** 结果是 ❌ 或还没跑的用例 */
+  failed: string[];
+  /** 这些子单一条用例都没有 */
+  without: string[];
+}
+
+/** 通过率（看板、上线检查用）；tickets = release 的子单号 */
+export function qaProgress(cases: QaCase[], tickets: string[]): QaProgress {
+  const auto = cases.filter((c) => c.check.kind !== 'manual');
+  const manual = cases.filter((c) => c.check.kind === 'manual');
+  const ok = (c: QaCase) => c.result.startsWith('✅');
+  const covered = new Set(cases.map((c) => c.ticket));
+  return {
+    autoPass: auto.filter(ok).length,
+    auto: auto.length,
+    manualPass: manual.filter(ok).length,
+    manual: manual.length,
+    failed: cases.filter((c) => c.result.startsWith('❌')).map((c) => c.id),
+    without: tickets.filter((t) => !covered.has(t)),
+  };
+}
+
+/** 「已上 STG，请验证」评论里这张单的用例（英文，第一个组合的直达链接） */
+export function casesForComment(cases: QaCase[]): string {
+  if (!cases.length) return '';
+  const line = (c: QaCase) => {
+    const where = [c.stages.length ? `stage ${c.stages.join(',')}` : '', c.devices.join(',')].filter(Boolean).join(' · ');
+    const link = c.check.kind !== 'manual' ? expandRuns(c)[0]?.url : undefined;
+    return `- ${c.id} ${c.title} — Expected: ${c.expected} (${where})${link ? ` ${link}` : ''}`;
+  };
+  return ['Test cases:', ...cases.map(line)].join('\n');
+}

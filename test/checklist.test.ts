@@ -85,3 +85,20 @@ describe('checklistReminderDue', () => {
     assert.equal(checklistReminderDue('2027-01-04', at('2027-01-05T03:00:00Z'), []), undefined, '上线之后不提醒');
   });
 });
+
+describe('上线检查：QA 用例', () => {
+  it('有失败或没跑的、或有子单没有用例：❌；都过了：✅；没有文档：❌', async () => {
+    const base = deps();
+    const withQa = (qa: Awaited<ReturnType<NonNullable<Parameters<typeof runChecklist>[0]['qa']>>>) => ({ ...base, qa: async () => qa });
+    const find = async (d: Parameters<typeof runChecklist>[0]) => (await runChecklist(d)).find((i) => i.label === 'QA 用例都通过了')!;
+    assert.equal((await find(withQa({ autoPass: 2, auto: 2, manualPass: 1, manual: 1, failed: [], without: [] }))).state, 'ok');
+    const bad = await find(withQa({ autoPass: 1, auto: 2, manualPass: 0, manual: 1, failed: ['QA-2'], without: ['B2C-9'] }));
+    assert.equal(bad.state, 'bad');
+    assert.match(bad.detail!, /自动 1 \/ 2 · 手动 0 \/ 1/);
+    assert.match(bad.detail!, /QA-2 没过/);
+    assert.match(bad.detail!, /B2C-9 没有用例/);
+    assert.equal((await find(withQa(undefined))).state, 'bad');
+    assert.match((await find(withQa(undefined))).detail!, /docs\/releases/);
+    assert.equal((await runChecklist(base)).some((i) => i.label === 'QA 用例都通过了'), false, '没接 QA 时不显示这一项');
+  });
+});

@@ -70,7 +70,7 @@ export interface FlowDeps {
   /** 上海时区的今天（tag 名里的日期） */
   date: () => string;
   /** staging 部署成功后跑（E2E 埋点检查），结果发在部署线程里 */
-  afterStaging?: (thread: MessageRef) => Promise<void>;
+  afterStaging?: (thread: MessageRef, tags: string[]) => Promise<void>;
 }
 
 /** again = 没做成，卡片上的按钮留着可以再点 */
@@ -147,7 +147,7 @@ export function createDeployFlow(d: FlowDeps): {
         d.log('#deploy', `${env} 部署`, 'fyi', `部署好了：${tags.join('、')}${keys.length ? `（${keys.join('、')}）` : ''}`);
         if (env === 'staging') {
           await finishStaging(id, tags, keys);
-          await d.afterStaging?.(run.card).catch((err: unknown) => d.ui.say(run.card, `⚠️ E2E 没跑成：${errMsg(err)}`));
+          await d.afterStaging?.(run.card, tags).catch((err: unknown) => d.ui.say(run.card, `⚠️ E2E 没跑成：${errMsg(err)}`));
         }
       }
       const rest = run.envs.slice(1);

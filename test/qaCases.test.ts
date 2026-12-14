@@ -77,3 +77,36 @@ describe('writeResults', () => {
     assert.equal(parseQaDoc(md).cases[3]!.result, '❌ 12-15 缺 "A | B"');
   });
 });
+
+describe('qaProgress / casesForComment', () => {
+  it('统计通过率；列出没有用例的子单', async () => {
+    const { qaProgress } = await import('../src/qa/cases.js');
+    const d = parseQaDoc(DOC);
+    const p = qaProgress(d.cases, ['B2C-5102', 'B2C-5031', 'B2C-5033', 'B2C-5104', 'B2C-6000']);
+    assert.deepEqual({ ...p, without: p.without }, { autoPass: 0, auto: 3, manualPass: 1, manual: 1, failed: [], without: ['B2C-6000'] });
+  });
+  it('「请验证」评论里的用例（英文，带直达链接）', async () => {
+    const { casesForComment } = await import('../src/qa/cases.js');
+    const d = parseQaDoc(DOC);
+    const t = casesForComment(d.cases.filter((c) => c.ticket === 'B2C-5102'));
+    assert.equal(t, 'Test cases:\n- QA-1 Pricing strip — Expected: "New Year Sale" visible (stage 2,3 · desktop,phone) https://staging.careertakes.ai/pricing?promo_stage=2');
+    assert.equal(casesForComment([]), '');
+  });
+});
+
+describe('findReleaseDoc', () => {
+  it('在 docs/releases（含子目录）里找开头写着 Release: KEY 的文档', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { findReleaseDoc } = await import('../src/qa/doc.js');
+    const ws = mkdtempSync(join(tmpdir(), 'rel-'));
+    mkdirSync(join(ws, 'docs', 'releases', 'B2C-4904'), { recursive: true });
+    writeFileSync(join(ws, 'docs', 'releases', 'other.md'), '# Other\nRelease: B2C-1\n');
+    writeFileSync(join(ws, 'docs', 'releases', 'B2C-4904', 'nys.md'), '# NYS\n\nRelease: B2C-4971\n');
+    writeFileSync(join(ws, 'docs', 'releases', 'notes.txt'), 'Release: B2C-4971');
+    const d = await findReleaseDoc(ws, 'B2C-4971');
+    assert.equal(d?.path, join(ws, 'docs', 'releases', 'B2C-4904', 'nys.md'));
+    assert.equal(await findReleaseDoc(ws, 'B2C-999'), undefined);
+  });
+});

@@ -27,6 +27,7 @@ src/
 ├── notify/notice.ts  # routeChange (notice vs analyze), notice lines, thread continuation, latest activity
 ├── release/board.ts  # release board text grouped by workflow status
 ├── release/checklist.ts # launch checklist (staging up to date, prod env equal across repos, sale window back to prod, QA, open PRs) + 7/3/1-day reminders
+├── qa/*.ts           # release QA cases: parse / expand / write back Result (cases.ts), find the release doc (doc.ts), STG runner via the e2e tool's Playwright (runner.ts)
 ├── release/todo.ts   # my follow-up list (decide / waiting on others / fixing / deferred / mine) + nudge text
 ├── deploy/*.ts       # deploy cards: status vs tags (deploy.ts), prechecks (env via S3, typecheck, ESLint), tag → CircleCI → smoke (run.ts), flow + cards (flow.ts), CircleCI log + AI explanation
 ├── devlog/devlog.ts  # daily devlog: collect today's commits / PRs / Jira / bot log (read-only), draft, Markdown → mrkdwn
@@ -169,6 +170,11 @@ test/                 # node:test via tsx; FakeJira mocks Jira, ScriptedLlm mock
 - After a staging deploy, `E2E_AFTER_STAGING` runs `career-e2e-testing`'s onboarding suite (STG only, guarded by the tool)
   with a minimal env (`PATH`, `HOME`, `TARGET_URL`, `HEADLESS` — never the bot's secrets) and posts the analytics result in
   the deploy thread. The bot never edits that repo.
+- QA cases (`qa/*`): the release doc (`docs/releases/**/*.md` with `Release: <KEY>`, written by `/release`) holds a
+  `## QA cases` table. After every staging deploy (and on `跑用例 [KEY]`) the bot runs the `auto:page` / `auto:event` cases
+  on STG only — no login, no clicks, no form submits; the runner script runs in `career-e2e-testing` with only `PATH`, `HOME`,
+  `QA_RUNS`, `QA_SHOTS` — and writes back only the `Result` cells by ID (re-reading the file first). Manual cases get
+  `✅ QA` when their sub-issue passes QA. No model calls.
 - Launch checklist (`上线检查`, `上线日期 YYYY-MM-DD`): read-only checks; also sent 7 / 3 / 1 days before the launch date at
   10:00 and once when every release sub-issue has passed QA. Production env files are only read (S3), never written.
 - Devlog (`DEVLOG_CHANNEL`, `devlog/flow.ts`): weekdays 18:00 the bot drafts `devlog/<date>.md` and DMs a card; it only

@@ -116,10 +116,12 @@ export function createFollowup(d: FollowupDeps): { check(): Promise<void> } {
 }
 
 /** 上 STG 后发给 QA 的英文评论（固定模板，不调模型） */
-export function stagingComment(deploys: { repo: string; tag: string }[], qaNotes: string[] = []): string {
+export function stagingComment(deploys: { repo: string; tag: string }[], qaNotes: string[] = [], cases = ''): string {
   const where = deploys.map((d) => `${d.repo}: ${d.tag}`).join(', ');
   const notes = qaNotes.map((n) => n.trim()).filter(Boolean);
-  return notes.length
+  const head = notes.length
     ? `This fix is now on STG (${where}). Please verify:\n${notes.map((n) => `- ${n}`).join('\n')}`
     : `This fix is now on STG (${where}). Please verify on STG.`;
+  // release 文档里这张单的 QA 用例
+  return cases ? `${head}\n\n${cases}` : head;
 }

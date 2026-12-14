@@ -46,6 +46,9 @@ import { checklistReminderDue, renderChecklist, runChecklist } from './release/c
 import { deployEnv } from './deploy/run.js';
 import { circleciLog, explainDeployFailure } from './deploy/circleci.js';
 import { runE2e, summarizeE2e } from './deploy/e2e.js';
+import { casesForComment, expandRuns, parseQaDoc, qaProgress, writeResults, type QaCase } from './qa/cases.js';
+import { findReleaseDoc } from './qa/doc.js';
+import { caseResults, qaSummary, runQa } from './qa/runner.js';
 import { renderUsage, usageCsv } from './budget/usage.js';
 import { appendLearnedRules, editsSince, MIN_EDITS_TO_LEARN, proposeRules, recordSend } from './learn/learn.js';
 import type { AssistantAction } from './assistant/assistant.js';
@@ -387,13 +390,20 @@ async function boardText(): Promise<string | undefined> {
       .then(() => sendChecklist())
       .catch((err: unknown) => logger.error({ err }, '发上线检查失败'));
   }
-  return buildBoard({
-    release: { key: release.key, title: parent.fields.summary, url: jira.issueUrl(release.key) },
-    children,
-    state: store.get(),
-    now: new Date(),
-    issueUrl: (k) => jira!.issueUrl(k),
-  });
+  // 过了 QA 的子单：它的手动用例填 ✅；看板上加一行用例通过率
+  await markManualPassed(children.filter(passed).map((c) => c.key)).catch((err: unknown) => logger.warn({ err }, '回填手动用例失败'));
+  const qa = await releaseQa().catch(() => undefined);
+  const p = qa ? qaProgress(qa.cases, children.map((c) => c.key)) : undefined;
+  const qaLine = p ? `\n🧾 QA 用例：自动 ${p.autoPass} / ${p.auto} · 手动 ${p.manualPass} / ${p.manual}${p.failed.length ? ` · ❌ ${p.failed.join('、')}` : ''}${p.without.length ? ` · ${p.without.length} 张单没有用例` : ''}` : '';
+  return (
+    buildBoard({
+      release: { key: release.key, title: parent.fields.summary, url: jira.issueUrl(release.key) },
+      children,
+      state: store.get(),
+      now: new Date(),
+      issueUrl: (k) => jira!.issueUrl(k),
+    }) + qaLine
+  );
 }
 
 async function refreshBoard(opts: { move?: boolean } = {}): Promise<string | undefined> {
@@ -697,10 +707,13 @@ const deployFlow = createDeployFlow({
   myAccountId: () => store.get().myAccountId,
   ...(config.E2E_AFTER_STAGING && existsSync(join(config.WORKSPACE_DIR, 'career-e2e-testing'))
     ? {
-        afterStaging: async (thread: MessageRef) => {
+        afterStaging: async (thread: MessageRef, tags: string[]) => {
           await replyInThread(thread, '🧪 跑一遍 STG 的 onboarding 埋点检查（大约 2 分钟）…');
           const r = await runE2e(realExec, join(config.WORKSPACE_DIR, 'career-e2e-testing'));
           await replyInThread(thread, r ? summarizeE2e(r) : '⚠️ E2E 跑不起来（career-e2e-testing 没装好？在那个目录跑 `npm run install:all`）');
+          // release 文档里的自动用例：整个 release 的回归
+          const qa = await runReleaseQa({ tag: tags.join(' ') || 'staging' });
+          if (qa) await replyInThread(thread, qa);
         },
       }
     : {}),
@@ -722,6 +735,70 @@ onCommand(/^(?:deploy|部署)$/i, '`部署` 看 release 分支有没有没部署
   return (await deployFlow.ask(true)) ?? '';
 });
 
+// ---- release 文档里的 QA 用例：staging 部署后自动跑、回填结果；手动用例在子单过 QA 时填 ----
+const E2E_DIR = join(config.WORKSPACE_DIR, 'career-e2e-testing');
+let qaRunning = false;
+const mmdd = () => shanghaiDate(new Date()).slice(5);
+
+/** 这个 release 的文档和用例（没有文档返回 undefined） */
+async function releaseQa(): Promise<{ path: string; cases: QaCase[]; errors: string[] } | undefined> {
+  const release = store.get().release;
+  if (!release) return undefined;
+  const doc = await findReleaseDoc(config.WORKSPACE_DIR, release.key);
+  if (!doc) return undefined;
+  const parsed = parseQaDoc(doc.md);
+  return { path: doc.path, cases: parsed.cases, errors: parsed.errors };
+}
+
+/** 回填 Result：写之前重新读一遍文件，只改这些 ID 那几格 */
+async function saveQaResults(path: string, results: Record<string, string>): Promise<string[]> {
+  if (!Object.keys(results).length) return [];
+  const fresh = await readFile(path, 'utf8');
+  const w = writeResults(fresh, results);
+  if (w.md !== fresh) await writeFile(path, w.md);
+  return w.missing;
+}
+
+/** 跑自动用例（全部或某张单的），回填并返回一段摘要；没有文档 / 没有自动用例时返回说明 */
+async function runReleaseQa(o: { ticket?: string; tag: string }): Promise<string | undefined> {
+  const release = store.get().release;
+  if (!release) return '还没有监控 release。发 `监控 B2C-xxxx` 开始。';
+  if (!existsSync(E2E_DIR)) return '⚠️ 没有 career-e2e-testing，跑不了自动用例';
+  const qa = await releaseQa();
+  if (!qa) return `🧾 没找到 ${release.key} 的 release 文档（docs/releases/，开头写 \`Release: ${release.key}\`）。先在 Claude Code 里跑 \`/release ${release.key}\``;
+  const cases = o.ticket ? qa.cases.filter((c) => c.ticket === o.ticket) : qa.cases;
+  const runs = cases.flatMap(expandRuns);
+  const notes = qa.errors.length ? `\n⚠️ 这些用例格式不对，没跑：${qa.errors.join('；')}` : '';
+  if (!runs.length) return `🧾 ${o.ticket ?? release.key} 没有自动用例${notes}`;
+  if (qaRunning) return '⏳ 已经在跑用例了';
+  qaRunning = true;
+  try {
+    const r = await runQa(realExec, E2E_DIR, runs, join(dataDir, 'qa', shanghaiDate(new Date())));
+    if (!r) return '⚠️ 自动用例跑不起来（career-e2e-testing 没装好？在那个目录跑 `npm run install:all`）';
+    const results = caseResults(cases, r, o.tag, mmdd());
+    const missing = await saveQaResults(qa.path, results);
+    const shots = r.filter((x) => !x.ok && x.shot).map((x) => x.shot);
+    return `${qaSummary(cases, results)}${shots.length ? `\n_失败截图：${shots.slice(0, 5).map((p) => `\`${p}\``).join(' ')}_` : ''}${missing.length ? `\n⚠️ 文档里找不到 ${missing.join('、')}（跑的时候被改了），这几条没回填` : ''}${notes}`;
+  } finally {
+    qaRunning = false;
+  }
+}
+
+/** 子单过了 QA：它还没有结果的手动用例填 ✅ QA */
+async function markManualPassed(passedKeys: string[]): Promise<void> {
+  const qa = await releaseQa();
+  if (!qa) return;
+  const results = Object.fromEntries(qa.cases.filter((c) => c.check.kind === 'manual' && !c.result && passedKeys.includes(c.ticket)).map((c) => [c.id, `✅ QA ${mmdd()}`]));
+  await saveQaResults(qa.path, results);
+}
+
+onCommand(/^(?:qa|跑用例)(?:\s+(\S+))?$/i, '`跑用例` / `跑用例 B2C-123` 在 STG 上跑 release 文档里的自动 QA 用例，回填结果', async (raw) => {
+  const ticket = raw ? raw.toUpperCase() : undefined;
+  if (ticket && !ISSUE_KEY_RE.test(ticket)) return `任务号格式不对：${raw}`;
+  await sendText(`🧾 开始跑${ticket ? ` ${ticket} 的` : ''}自动用例…`);
+  return (await runReleaseQa({ ...(ticket ? { ticket } : {}), tag: '手动跑' })) ?? '';
+});
+
 // ---- 上线检查：能自动核对的都核对；生产部署永远手动 ----
 async function sendChecklist(): Promise<string | undefined> {
   const release = store.get().release;
@@ -739,6 +816,12 @@ async function sendChecklist(): Promise<string | undefined> {
         }),
       ),
     state: () => store.get(),
+    qa: async () => {
+      const qa = await releaseQa();
+      if (!qa || !jira) return undefined;
+      const children = await jira.search(`parent = ${release.key}`, 500);
+      return qaProgress(qa.cases, children.map((c) => c.key));
+    },
   });
   await sendText(renderChecklist(release, release.launchDate, items, new Date()));
   return undefined;
@@ -894,14 +977,14 @@ const followup =
             if (!(autopilotOn() && key.startsWith('B2C-'))) {
               // 自动驾驶暂停 / 不是 B2C：起草好，你点发送
               const ref = store.get().issues[key]?.slack ?? (await sendText(`🚀 *${key}* 已上 STG（${tags}）`));
-              await replyFlow.createDraft(key, stagingComment(deploys, store.get().issues[key]?.fix?.qaNotes), replyUiAt(ref.channel, ref.ts));
+              await replyFlow.createDraft(key, stagingComment(deploys, store.get().issues[key]?.fix?.qaNotes, await commentCases(key)), replyUiAt(ref.channel, ref.ts));
               log(key, title, 'ask', `已上 STG（${tags}），通知 QA 的评论等你发`);
               return;
             }
             // 评论只发一次：改状态失败重试时跳过
             let commentUrl = followupOf()?.stgCommentUrl;
             if (!commentUrl) {
-              ({ commentUrl } = await replyFlow.autoSend(key, stagingComment(deploys, store.get().issues[key]?.fix?.qaNotes)));
+              ({ commentUrl } = await replyFlow.autoSend(key, stagingComment(deploys, store.get().issues[key]?.fix?.qaNotes, await commentCases(key))));
               store.update((s) => {
                 const f = s.issues[key]?.fix?.followup;
                 if (f) f.stgCommentUrl = commentUrl;
@@ -918,6 +1001,12 @@ const followup =
         },
       })
     : undefined;
+/** 「请验证」评论里附上 release 文档里这张单的 QA 用例 */
+async function commentCases(key: string): Promise<string> {
+  const qa = await releaseQa().catch(() => undefined);
+  return qa ? casesForComment(qa.cases.filter((c) => c.ticket === key)) : '';
+}
+
 /** 发过交接简报、你自己修的单：找你开的 fix/<KEY>-* PR，接回跟进（合并 / 上 STG 通知 QA） */
 async function adoptOwnerPrs(): Promise<void> {
   const monthAgo = new Date(Date.now() - 30 * 86_400_000).toISOString();

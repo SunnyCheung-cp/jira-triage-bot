@@ -23,6 +23,8 @@ export interface ChecklistDeps {
   /** 每个仓库指向 release 分支、还开着的 PR */
   openPrs: () => Promise<{ repo: string; prs: { number: number; title: string; url: string }[] }[]>;
   state: () => State;
+  /** release 文档里 QA 用例的通过情况；没有文档返回 undefined。不传 = 不检查这一项 */
+  qa?: () => Promise<import('../qa/cases.js').QaProgress | undefined>;
 }
 
 /** 大促的时间（staging 测试期间会改成测试日期，上线前要改回来） */
@@ -101,6 +103,20 @@ export async function runChecklist(d: ChecklistDeps): Promise<CheckItem[]> {
       ? { label: '机器人的修复 PR 都合并了', state: 'bad', detail: unmerged.map(([k]) => k).join('、') }
       : { label: '机器人的修复 PR 都合并了', state: 'ok' },
   );
+
+  if (d.qa) {
+    const p = await d.qa().catch(() => undefined);
+    if (!p) items.push({ label: 'QA 用例都通过了', state: 'bad', detail: '没找到这个 release 的文档（docs/releases/，开头写 Release: KEY），先跑 /release' });
+    else {
+      const allPass = p.autoPass === p.auto && p.manualPass === p.manual && !p.without.length;
+      const detail = [
+        `自动 ${p.autoPass} / ${p.auto} · 手动 ${p.manualPass} / ${p.manual}`,
+        ...(p.failed.length ? [`${p.failed.join('、')} 没过`] : []),
+        ...(p.without.length ? [`${p.without.join('、')} 没有用例`] : []),
+      ].join('；');
+      items.push({ label: 'QA 用例都通过了', state: allPass ? 'ok' : 'bad', detail });
+    }
+  }
 
   items.push({ label: '生产部署', state: 'info', detail: '永远手动：确认以上都好了，再在 release 分支上打 prod-ct-v<日期> 的 tag' });
   return items;

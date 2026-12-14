@@ -315,3 +315,11 @@ describe('findOwnerPr（接回你自己开的 PR）', () => {
     assert.equal(await findOwnerPr(gh, 'o/r', 'B2C-1', '/ws', { since, exclude: [] }), undefined);
   });
 });
+
+describe('stagingComment 带用例', () => {
+  it('有这张单的用例时附在后面', async () => {
+    const { stagingComment } = await import('../src/followup/followup.js');
+    const t = stagingComment([{ repo: 'a', tag: 't1' }], ['note'], 'Test cases:\n- QA-1 x');
+    assert.equal(t, 'This fix is now on STG (a: t1). Please verify:\n- note\n\nTest cases:\n- QA-1 x');
+  });
+});
