@@ -1,8 +1,8 @@
 import type { ConverseRequest, ConverseResponse, LlmClient } from './types.js';
 
 export type Provider = 'bedrock' | 'deepseek';
-/** analysis：分析 / 回复草稿 / 自动驾驶判断 / 对话助手；fix：自动修复（改代码） */
-export type ModelRole = 'analysis' | 'fix';
+/** analysis：分析 / 回复草稿 / 自动驾驶判断 / 对话助手；fix：自动修复（改代码）；light：摘要 / 归纳（devlog、部署失败解释、规则提炼） */
+export type ModelRole = 'analysis' | 'fix' | 'light';
 
 export interface ModelInfo {
   id: string;
@@ -17,8 +17,8 @@ export interface ModelInfo {
 export const MODELS: ModelInfo[] = [
   { id: 'global.anthropic.claude-sonnet-5-5', provider: 'bedrock', label: 'Claude Sonnet 5.5', recommended: ['analysis'], note: '默认分析模型' },
   { id: 'global.anthropic.claude-opus-5-5', provider: 'bedrock', label: 'Claude Opus 5.5', recommended: ['fix', 'analysis'], note: '默认修复模型，最稳' },
-  { id: 'global.anthropic.claude-haiku-4-5', provider: 'bedrock', label: 'Claude Haiku 4.5', recommended: ['analysis'], note: '更便宜、更快' },
-  { id: 'deepseek-chat', provider: 'deepseek', label: 'DeepSeek Chat', recommended: ['analysis'], note: '支持工具调用；本机可用；约 128K 上下文、单轮最多 8K 输出' },
+  { id: 'global.anthropic.claude-haiku-4-5-20251001-v1:0', provider: 'bedrock', label: 'Claude Haiku 4.5', recommended: ['light', 'analysis'], note: '默认轻量模型，更便宜、更快' },
+  { id: 'deepseek-chat', provider: 'deepseek', label: 'DeepSeek Chat', recommended: ['analysis', 'light'], note: '支持工具调用；本机可用；约 128K 上下文、单轮最多 8K 输出' },
 ];
 
 export const PROVIDER_ENV: Record<Provider, string> = {
@@ -68,10 +68,10 @@ export function modelChoiceError(id: string, ready: ReadyProviders): string | un
   return undefined;
 }
 
-/** 选的分析模型所在平台没配置、但配了 DeepSeek 时，分析自动用 deepseek-chat；修复不自动换（改代码要求更高） */
+/** 选的分析 / 轻量模型所在平台没配置、但配了 DeepSeek 时，自动用 deepseek-chat；修复不自动换（改代码要求更高） */
 export function effectiveModel(chosen: string, role: ModelRole, ready: ReadyProviders): string {
   const provider = providerOf(chosen);
   if (provider && ready[provider]) return chosen;
-  if (role === 'analysis' && ready.deepseek) return 'deepseek-chat';
+  if (role !== 'fix' && ready.deepseek) return 'deepseek-chat';
   return chosen;
 }

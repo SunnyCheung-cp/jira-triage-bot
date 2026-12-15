@@ -166,4 +166,11 @@ describe('modelChoiceError / 回退', () => {
     assert.equal(effectiveModel('global.anthropic.claude-sonnet-5-5', 'analysis', { bedrock: true, deepseek: true }), 'global.anthropic.claude-sonnet-5-5');
     assert.equal(effectiveModel('global.anthropic.claude-opus-5-5', 'fix', { deepseek: true }), 'global.anthropic.claude-opus-5-5');
   });
+  it('轻量模型和分析一样：平台没配置时回退到 deepseek-chat', () => {
+    assert.equal(effectiveModel('global.anthropic.claude-haiku-4-5-20251001-v1:0', 'light', { deepseek: true }), 'deepseek-chat');
+    assert.equal(effectiveModel('global.anthropic.claude-haiku-4-5-20251001-v1:0', 'light', { bedrock: true }), 'global.anthropic.claude-haiku-4-5-20251001-v1:0');
+  });
+  it('Haiku 推荐用于轻量', () => {
+    assert.ok(findModel('global.anthropic.claude-haiku-4-5-20251001-v1:0')?.recommended.includes('light'));
+  });
 });

@@ -26,12 +26,12 @@ export interface Budget {
   todayLine(): string;
 }
 
-const LABEL: Record<UsageKind, string> = { analysis: '分析', fix: '修复', draft: '草稿' };
+const LABEL: Record<UsageKind, string> = { analysis: '分析', fix: '修复', draft: '草稿', light: '轻量' };
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
 export function createBudget(o: BudgetOptions): Budget {
   const now = o.now ?? (() => new Date());
-  const fresh = (date: string): BudgetState => ({ date, usd: 0, byKind: { analysis: 0, fix: 0, draft: 0 } });
+  const fresh = (date: string): BudgetState => ({ date, usd: 0, byKind: { analysis: 0, fix: 0, draft: 0, light: 0 } });
   /** 今天的记录；跨天的旧记录视为清零 */
   const today = (): BudgetState => {
     const date = shanghaiDate(now());
@@ -50,7 +50,8 @@ export function createBudget(o: BudgetOptions): Budget {
       o.store.update((s) => {
         const b = today();
         b.usd += cost;
-        b.byKind[kind] += cost;
+        // 加 light 之前存下的当天记录没有这一项
+        b.byKind[kind] = (b.byKind[kind] ?? 0) + cost;
         if (o.limitUsd > 0) {
           if (!b.warned80 && b.usd >= o.limitUsd * 0.8) crossed80 = b.warned80 = true;
           if (!b.warned100 && b.usd >= o.limitUsd) crossed100 = b.warned100 = b.warned80 = true;
@@ -76,7 +77,7 @@ export function createBudget(o: BudgetOptions): Budget {
     statusText() {
       const b = today();
       const limit = o.limitUsd > 0 ? usd(o.limitUsd) : '不限';
-      const parts = (Object.keys(LABEL) as UsageKind[]).map((k) => `${LABEL[k]} ${usd(b.byKind[k])}`).join(' · ');
+      const parts = (Object.keys(LABEL) as UsageKind[]).map((k) => `${LABEL[k]} ${usd(b.byKind[k] ?? 0)}`).join(' · ');
       return `💰 ${b.date} 已花 ${usd(b.usd)} / ${limit}\n${parts}`;
     },
 

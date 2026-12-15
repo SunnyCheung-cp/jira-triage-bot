@@ -53,6 +53,8 @@ const schema = z.object({
   /** 可选的值见 docs/models.md；运行中可用私信「模型」切换（存 state.json，优先于这里） */
   ANALYSIS_MODEL: z.string().default('global.anthropic.claude-sonnet-5-5'),
   FIX_MODEL: z.string().default('global.anthropic.claude-opus-5-5'),
+  /** 摘要 / 归纳类的轻活（devlog 草稿、部署失败解释、规则提炼） */
+  LIGHT_MODEL: z.string().default('global.anthropic.claude-haiku-4-5-20251001-v1:0'),
   /** 单次分析的上限：轮数、累计输入 token（每轮会重发整段对话，开了缓存后大部分按缓存价计费） */
   ANALYSIS_MAX_TURNS: z.coerce.number().int().min(3).max(100).default(30),
   ANALYSIS_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(2_000_000),

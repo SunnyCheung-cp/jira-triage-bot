@@ -1,10 +1,10 @@
 import type { Usage } from '../llm/types.js';
-import type { UsageKind } from '../store.js';
+import type { ByKind, UsageKind } from '../store.js';
 
 /** 每天的 AI 用量（上海时区的日期），留最近 90 天 */
 export interface UsageDay {
   usd: number;
-  byKind: Record<UsageKind, number>;
+  byKind: ByKind;
   /** 模型（去掉 global.anthropic. 这类前缀）→ 花费、调用次数、token */
   byModel: Record<string, { usd: number; calls: number; inputTokens: number; outputTokens: number }>;
   calls: number;
@@ -16,7 +16,7 @@ export interface UsageDay {
 }
 
 export const USAGE_DAYS = 90;
-const LABEL: Record<UsageKind, string> = { analysis: '分析', fix: '修复', draft: '草稿' };
+const LABEL: Record<UsageKind, string> = { analysis: '分析', fix: '修复', draft: '草稿', light: '轻量' };
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const tokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
@@ -24,9 +24,10 @@ export const modelKey = (model: string) => model.replace(/^(global|us|eu|apac)\.
 
 /** 把一次调用记进当天（原地修改 days），只留最近 USAGE_DAYS 天 */
 export function addUsage(days: Record<string, UsageDay>, date: string, kind: UsageKind, model: string, u: Usage, cost: number): void {
-  const d = (days[date] ??= { usd: 0, byKind: { analysis: 0, fix: 0, draft: 0 }, byModel: {}, calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 });
+  const d = (days[date] ??= { usd: 0, byKind: { analysis: 0, fix: 0, draft: 0, light: 0 }, byModel: {}, calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 });
   d.usd += cost;
-  d.byKind[kind] += cost;
+  // 加 light 之前的记录没有这一项
+  d.byKind[kind] = (d.byKind[kind] ?? 0) + cost;
   d.calls++;
   d.inputTokens += u.inputTokens;
   d.cacheReadTokens += u.cacheReadInputTokens;
@@ -49,7 +50,7 @@ export function renderUsage(days: Record<string, UsageDay>, today: string, limit
   if (t) {
     lines.push(
       `*今天（${today}）：${usd(t.usd)}${limitUsd > 0 ? ` / ${usd(limitUsd)}` : ''}*`,
-      (Object.keys(LABEL) as UsageKind[]).map((k) => `${LABEL[k]} ${usd(t.byKind[k])}`).join(' · '),
+      (Object.keys(LABEL) as UsageKind[]).map((k) => `${LABEL[k]} ${usd(t.byKind[k] ?? 0)}`).join(' · '),
       `输入 ${tokens(t.inputTokens + t.cacheReadTokens + t.cacheWriteTokens)}（缓存读 ${tokens(t.cacheReadTokens)}）· 输出 ${tokens(t.outputTokens)} · ${t.calls} 次调用`,
       ...Object.entries(t.byModel)
         .sort((a, b) => b[1].usd - a[1].usd)
@@ -70,12 +71,12 @@ export function renderUsage(days: Record<string, UsageDay>, today: string, limit
 
 /** 导出：每天一行 */
 export function usageCsv(days: Record<string, UsageDay>): string {
-  const head = 'date,usd,analysis_usd,fix_usd,draft_usd,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,calls';
+  const head = 'date,usd,analysis_usd,fix_usd,draft_usd,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,calls,light_usd';
   const rows = Object.keys(days)
     .sort()
     .map((d) => {
       const x = days[d]!;
-      return [d, x.usd, x.byKind.analysis, x.byKind.fix, x.byKind.draft].map((v, i) => (i === 0 ? v : (v as number).toFixed(4))).concat([x.inputTokens, x.cacheReadTokens, x.cacheWriteTokens, x.outputTokens, x.calls].map(String)).join(',');
+      return [d, x.usd, x.byKind.analysis, x.byKind.fix, x.byKind.draft].map((v, i) => (i === 0 ? v : (v as number).toFixed(4))).concat([x.inputTokens, x.cacheReadTokens, x.cacheWriteTokens, x.outputTokens, x.calls].map(String), [(x.byKind.light ?? 0).toFixed(4)]).join(',');
     });
   return `${[head, ...rows].join('\n')}\n`;
 }

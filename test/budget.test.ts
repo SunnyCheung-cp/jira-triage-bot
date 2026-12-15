@@ -47,7 +47,7 @@ describe('createBudget', () => {
     const budget = createBudget({
       store,
       limitUsd,
-      models: { analysis: 'claude-opus-5-5', fix: 'claude-opus-5-5', draft: 'claude-opus-5-5' },
+      models: { analysis: 'claude-opus-5-5', fix: 'claude-opus-5-5', draft: 'claude-opus-5-5', light: 'claude-haiku-4-5' },
       notify: async (t) => void notes.push(t),
       now: () => now,
     });

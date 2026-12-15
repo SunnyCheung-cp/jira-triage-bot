@@ -136,12 +136,14 @@ const llmClients = { ...(bedrock ? { bedrock } : {}), ...(deepseek ? { deepseek 
 /** 每个用途当前用的模型：私信「模型」切换的优先，否则 .env */
 const readyProviders = { bedrock: Boolean(bedrock), deepseek: Boolean(deepseek) };
 /** 用户选的（私信切换的优先，否则 .env） */
-const chosenModel = (role: ModelRole) => store.get().models?.[role] ?? (role === 'fix' ? config.FIX_MODEL : config.ANALYSIS_MODEL);
-/** 实际用的：分析模型的平台没配置时自动回退到 deepseek-chat */
+const ENV_MODEL: Record<ModelRole, string> = { analysis: config.ANALYSIS_MODEL, fix: config.FIX_MODEL, light: config.LIGHT_MODEL };
+const chosenModel = (role: ModelRole) => store.get().models?.[role] ?? ENV_MODEL[role];
+/** 实际用的：分析 / 轻量模型的平台没配置时自动回退到 deepseek-chat */
 const currentModel = (role: ModelRole) => effectiveModel(chosenModel(role), role, readyProviders);
-/** 分析 / 回复 / 判断 / 对话用这个；修复用 fixLlm。按当前模型路由到 Bedrock 或 DeepSeek */
+/** 分析 / 回复 / 判断 / 对话用这个；修复用 fixLlm；摘要 / 归纳用 lightLlm。按当前模型路由到 Bedrock 或 DeepSeek */
 const llm = llmEnabled ? new RoleClient(() => currentModel('analysis'), llmClients) : undefined;
 const fixLlm = llmEnabled ? new RoleClient(() => currentModel('fix'), llmClients) : undefined;
+const lightLlm = llmEnabled ? new RoleClient(() => currentModel('light'), llmClients) : undefined;
 
 const jira = jiraEnabled
   ? new JiraClient({ baseUrl: config.JIRA_BASE_URL!, email: config.JIRA_EMAIL!, apiToken: config.JIRA_API_TOKEN! })
@@ -154,7 +156,7 @@ const scope = () => effectiveScope(config.JIRA_SCOPE_JQL, store.get().release?.k
 const budget = createBudget({
   store,
   limitUsd: config.DAILY_BUDGET_USD,
-  models: { analysis: () => currentModel('analysis'), fix: () => currentModel('fix'), draft: () => currentModel('analysis') },
+  models: { analysis: () => currentModel('analysis'), fix: () => currentModel('fix'), draft: () => currentModel('analysis'), light: () => currentModel('light') },
   overrides: modelPrices,
   notify: async (text) => {
     await sendText(text);
@@ -318,7 +320,7 @@ function startDigest(): void {
 }
 
 // ---- 模型：列表在 src/llm/models.ts，说明在 docs/models.md ----
-const ROLE_NAME: Record<ModelRole, string> = { analysis: '分析', fix: '修复' };
+const ROLE_NAME: Record<ModelRole, string> = { analysis: '分析', fix: '修复', light: '轻量' };
 const providerReady = (id: string) => {
   const p = providerOf(id);
   return p ? Boolean(llmClients[p as keyof typeof llmClients]) : false;
@@ -341,20 +343,20 @@ onCommand(/^(?:models?|模型)$/i, '`模型` 查看可选模型和当前设置',
     '*可选模型*',
     ...list,
     '',
-    '切换：`模型 分析 deepseek-chat` · `模型 修复 global.anthropic.claude-opus-5-5` · 恢复 .env 默认：`模型 重置`',
+    '切换：`模型 分析 deepseek-chat` · `模型 修复 global.anthropic.claude-opus-5-5` · `模型 轻量 global.anthropic.claude-haiku-4-5-20251001-v1:0` · 恢复 .env 默认：`模型 重置`',
   ].join('\n');
 });
 
-onCommand(/^(?:models?|模型)\s+(.+)$/i, '`模型 分析|修复 <ID>` 切换模型；`模型 重置` 恢复 .env 默认', async (args) => {
+onCommand(/^(?:models?|模型)\s+(.+)$/i, '`模型 分析|修复|轻量 <ID>` 切换模型；`模型 重置` 恢复 .env 默认', async (args) => {
   if (/^(重置|reset)$/i.test(args)) {
     store.update((s) => {
       delete s.models;
     });
-    return `已恢复 .env 默认：分析 \`${currentModel('analysis')}\`，修复 \`${currentModel('fix')}\``;
+    return `已恢复 .env 默认：分析 \`${currentModel('analysis')}\`，修复 \`${currentModel('fix')}\`，轻量 \`${currentModel('light')}\``;
   }
-  const m = /^(分析|修复|analysis|fix)\s+(\S+)$/i.exec(args);
-  if (!m) return '格式：`模型 分析 deepseek-chat` 或 `模型 修复 <ID>`；发 `模型` 看可选列表';
-  const role: ModelRole = /^(修复|fix)$/i.test(m[1]!) ? 'fix' : 'analysis';
+  const m = /^(分析|修复|轻量|analysis|fix|light)\s+(\S+)$/i.exec(args);
+  if (!m) return '格式：`模型 分析 deepseek-chat`、`模型 修复 <ID>` 或 `模型 轻量 <ID>`；发 `模型` 看可选列表';
+  const role: ModelRole = /^(修复|fix)$/i.test(m[1]!) ? 'fix' : /^(轻量|light)$/i.test(m[1]!) ? 'light' : 'analysis';
   const id = m[2]!;
   const err = modelChoiceError(id, readyProviders);
   if (err) return err;
@@ -580,7 +582,7 @@ async function proposeLearnedRules(): Promise<string | undefined> {
   const edits = editsSince(st, st.learn?.lastProposalAt);
   if (edits.length < MIN_EDITS_TO_LEARN) return `改过的草稿还不够（${edits.length} / ${MIN_EDITS_TO_LEARN} 条），先不总结`;
   const skill = await readFile(SKILL_FILE, 'utf8').catch(() => '');
-  const rules = await proposeRules({ llm, model: currentModel('analysis'), edits, skill, onUsage: track('analysis') });
+  const rules = await proposeRules({ llm: lightLlm ?? llm, model: currentModel('light'), edits, skill, onUsage: track('light') });
   const at = new Date().toISOString();
   store.update((s) => {
     s.learn = { ...s.learn, lastProposalAt: at };
@@ -644,7 +646,7 @@ async function draftDevlogText(date: string): Promise<string> {
   const bot = (store.get().autopilotLog ?? []).filter((e) => Date.parse(e.at) >= dayStart).map((e) => `${e.key} ${e.title}：${e.text}`).slice(-40);
   const files = (await readdir(DEVLOG_DIR).catch(() => [] as string[])).filter((f) => /^\d{4}-\d{2}-\d{2}\.md$/.test(f) && f < `${date}.md`).sort().slice(-2);
   const examples = await Promise.all(files.map((f) => readFile(join(DEVLOG_DIR, f), 'utf8').catch(() => '')));
-  return draftDevlog({ llm: llm!, model: currentModel('analysis'), day: { date, commits, prs, issues, bot }, examples, onUsage: track('analysis') });
+  return draftDevlog({ llm: lightLlm ?? llm!, model: currentModel('light'), day: { date, commits, prs, issues, bot }, examples, onUsage: track('light') });
 }
 
 const devlogFlow = createDevlogFlow({
@@ -717,7 +719,7 @@ const deployFlow = createDeployFlow({
   ...(llm
     ? {
         explain: async (f) =>
-          budget.blockedReason() ? undefined : explainDeployFailure({ llm, model: currentModel('analysis'), repo: f.repo, env: f.env, reason: f.reason, log: f.log ?? '', onUsage: track('analysis') }),
+          budget.blockedReason() ? undefined : explainDeployFailure({ llm: lightLlm ?? llm, model: currentModel('light'), repo: f.repo, env: f.env, reason: f.reason, log: f.log ?? '', onUsage: track('light') }),
       }
     : {}),
   myAccountId: () => store.get().myAccountId,
@@ -2109,7 +2111,7 @@ async function main(): Promise<void> {
   const jiraStatus = setupJira();
   const llmStatus = analyze
     ? `模型：分析 ${currentModel('analysis').replace(/^.*anthropic\./, '')} / 修复 ${currentModel('fix').replace(/^.*anthropic\./, '')}${
-        (['analysis', 'fix'] as ModelRole[]).some((r) => !providerReady(currentModel(r))) ? '（⚠️ 有模型的平台没配置 Key，发「模型」查看）' : ''
+        (['analysis', 'fix', 'light'] as ModelRole[]).some((r) => !providerReady(currentModel(r))) ? '（⚠️ 有模型的平台没配置 Key，发「模型」查看）' : ''
       }`
     : 'AI 未启用';
   const fixStatus = fixer

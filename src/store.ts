@@ -165,7 +165,7 @@ export interface DigestState {
 export interface BudgetState {
   date: string;
   usd: number;
-  byKind: Record<UsageKind, number>;
+  byKind: ByKind;
   warned80?: boolean;
   warned100?: boolean;
 }
@@ -278,9 +278,12 @@ export function patchIssue(
   });
 }
 
-export type UsageKind = 'analysis' | 'fix' | 'draft';
+export type UsageKind = 'analysis' | 'fix' | 'draft' | 'light';
+/** 按用途的花费；light 是后加的，之前存下的记录没有 */
+export type ByKind = Record<Exclude<UsageKind, 'light'>, number> & { light?: number };
 
-const COUNTER: Record<UsageKind, 'analyses' | 'fixes' | 'drafts'> = { analysis: 'analyses', fix: 'fixes', draft: 'drafts' };
+/** 汇总里只数分析 / 修复 / 草稿的次数；轻量调用只计 token */
+const COUNTER: Partial<Record<UsageKind, 'analyses' | 'fixes' | 'drafts'>> = { analysis: 'analyses', fix: 'fixes', draft: 'drafts' };
 
 const emptyDigest = (): DigestState => ({ analyses: 0, fixes: 0, drafts: 0, inputTokens: 0, outputTokens: 0 });
 
@@ -289,7 +292,8 @@ export function recordUsage(store: Store, kind: UsageKind, usage: Usage, now = n
   store.update((s) => {
     const d = (s.digest ??= emptyDigest());
     d.since ??= now.toISOString();
-    d[COUNTER[kind]]++;
+    const counter = COUNTER[kind];
+    if (counter) d[counter]++;
     d.inputTokens += usage.inputTokens + usage.cacheReadInputTokens + usage.cacheWriteInputTokens;
     d.outputTokens += usage.outputTokens;
   });
