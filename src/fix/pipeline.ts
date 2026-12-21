@@ -164,7 +164,7 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi,
     }
     const prev = rec.fix;
     if (prev?.status === 'running') {
-      await ui.say(`${key} 正在修复中`);
+      await ui.say(`:sherlock-fixing: 🔧 ${key} 正在修复中`);
       return;
     }
     if (prev?.status === 'pr_opened') {
@@ -450,7 +450,7 @@ export function createFixer(o: FixerOptions): { fix(issueKey: string, ui: FixUi,
       }
       await ui.say(
         [
-          `✅ ${key} 已开 PR（分支 ${r.branch}）`,
+          `:sherlock-done: ✅ ${key} 已开 PR（分支 ${r.branch}）`,
           ...r.prs.map((p) => `• ${p.repo}：${p.url}`),
           '',
           '改动：',

@@ -40,7 +40,7 @@ describe('slackDraftBlocks', () => {
     assert.match(s, /I'll create it today/);
     const actions = blocks.find((b) => b.type === 'actions');
     assert.ok(actions && actions.type === 'actions');
-    assert.deepEqual(actions.elements.map((e) => (e as { action_id: string }).action_id), [SLACK_DRAFT_ACTIONS.send, SLACK_DRAFT_ACTIONS.edit, SLACK_DRAFT_ACTIONS.ignore]);
+    assert.deepEqual(actions.elements.map((e) => (e as { action_id: string }).action_id), [SLACK_DRAFT_ACTIONS.send, SLACK_DRAFT_ACTIONS.edit, SLACK_DRAFT_ACTIONS.ignore, SLACK_DRAFT_ACTIONS.delete]);
     assert.deepEqual(JSON.parse((actions.elements[0] as { value: string }).value), { id: 'C1:1.1' });
   });
   it('发过 / 忽略之后没有按钮', () => {

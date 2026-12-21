@@ -98,7 +98,9 @@ import {
   slackApp,
   updateNotice,
   updateText,
+  setMessageRecorder,
 } from './slack/app.js';
+import { recordMessage, getRecentMessage, parseSlackLink } from './slack/recentMessages.js';
 import { patchIssue, recordUsage, Store, type AutopilotLogEntry, type SlackDraft, type State, type TicketDraft, type UsageKind } from './store.js';
 import { answersInThread, isTicketRequest, MAX_BOT_ANSWERS_PER_THREAD, neutralizeBroadcasts, stripMentions, threadKey } from './slack/channel.js';
 
@@ -114,6 +116,9 @@ import { STAGING_TAG_PREFIX } from './fix/repos.js';
 
 const dataDir = resolve(config.DATA_DIR);
 const store = new Store(join(dataDir, 'state.json'));
+
+// 设置消息记录器（用于撤回功能）
+setMessageRecorder((ref, text) => recordMessage(store, ref, text));
 
 // Node 全局 fetch 不读代理环境变量；Bedrock 请求按 https_proxy / http_proxy / no_proxy 走代理，没设时直连
 const proxyAgent = new EnvHttpProxyAgent();
@@ -577,7 +582,7 @@ const SKILL_FILE = join(config.WORKSPACE_DIR, '.claude', 'skills', 'jira-reply',
 async function proposeLearnedRules(): Promise<string | undefined> {
   if (!llm) return 'AI 未启用，学不了';
   const blocked = budget.blockedReason();
-  if (blocked) return `💰 ${blocked}，这次没学`;
+  if (blocked) return `:sherlock-offline: 💰 ${blocked}，这次没学`;
   const st = store.get();
   const edits = editsSince(st, st.learn?.lastProposalAt);
   if (edits.length < MIN_EDITS_TO_LEARN) return `改过的草稿还不够（${edits.length} / ${MIN_EDITS_TO_LEARN} 条），先不总结`;
@@ -675,7 +680,7 @@ async function draftTodayDevlog(date: string, auto: boolean): Promise<string | u
   if (!llm) return 'AI 未启用，起草不了日报';
   if (!config.DEVLOG_CHANNEL) return '没有配置 DEVLOG_CHANNEL';
   const blocked = budget.blockedReason();
-  if (blocked) return `💰 ${blocked}，没起草日报`;
+  if (blocked) return `:sherlock-offline: 💰 ${blocked}，没起草日报`;
   return devlogFlow.draft(date, { auto });
 }
 
@@ -982,7 +987,7 @@ const followup =
             log(key, issueTitle(key), 'failed', `PR 意见没处理成：${r.error.slice(0, 150)}`, pr.url);
             return;
           }
-          await sayFix(key, `${r.changed ? `✅ 已按意见修改并 push（${r.sha}）` : '💬 只回答，没改代码'}，PR 上的回复：\n${quoteLines(r.reply)}`);
+          await sayFix(key, `${r.changed ? `:sherlock-done: ✅ 已按意见修改并 push（${r.sha}）` : '💬 只回答，没改代码'}，PR 上的回复：\n${quoteLines(r.reply)}`);
           // 记成知会：周复盘里的「开 PR / 自动回复」只算 Jira 上的
           log(key, issueTitle(key), 'fyi', r.changed ? `按 PR 意见改了代码（${r.sha}）` : '回答了 PR 上的问题', pr.url);
         },
@@ -1287,7 +1292,7 @@ function queueSweep(why: string): string {
       label: `🧹 ${release.key} 扫一遍`,
       issueUrl: (k) => jira!.issueUrl(k),
     });
-    await sendText(left ? `${summary}\n\n💰 ${budget.blockedReason() ?? ''} 还有 ${left} 个没处理，明天继续` : summary);
+    await sendText(left ? `${summary}\n\n:sherlock-offline: 💰 ${budget.blockedReason() ?? ''} 还有 ${left} 个没处理，明天继续` : summary);
     await sendTodo().catch((err: unknown) => logger.warn({ err }, '发待跟进失败'));
   });
   return queued ? `🧹 已排队扫一遍 ${release.key}，处理完发小结` : '⏳ 已经在扫了';
@@ -1305,7 +1310,7 @@ async function handleChange(e: IssueChangedEvent): Promise<void> {
 
   const overBudget = analyze ? budget.blockedReason() : undefined;
   if (!analyze || overBudget) {
-    const why = overBudget ? `💰 ${overBudget}，这次没有做 AI 分析。` : 'AI 分析未启用（.env 里没有模型配置）。';
+    const why = overBudget ? `:sherlock-offline: 💰 ${overBudget}，这次没有做 AI 分析。` : 'AI 分析未启用（.env 里没有模型配置）。';
     if (e.thread) await replyInThread(e.thread, why);
     else await sendNotice(e, { buttons: true, extra: why });
     return;
@@ -1370,7 +1375,7 @@ async function autoFix(key: string): Promise<void> {
   const overBudget = budget.blockedReason();
   if (overBudget) {
     await threadUi(key)
-      .say(`💰 ${overBudget}，这次不自动修复。明天私信「分析 ${key}」出新卡片后可以点「修复」。`)
+      .say(`:sherlock-offline: 💰 ${overBudget}，这次不自动修复。明天私信「分析 ${key}」出新卡片后可以点「修复」。`)
       .catch(() => undefined);
     return;
   }
@@ -1378,7 +1383,7 @@ async function autoFix(key: string): Promise<void> {
     await fixer!.fix(key, threadUi(key));
   } catch (err) {
     logger.error({ err, key }, '自动修复出错');
-    const text = `❌ ${key} 自动修复出错：${String(err).slice(0, 500)}`;
+    const text = `:sherlock-oops: ❌ ${key} 自动修复出错：${String(err).slice(0, 500)}`;
     try {
       await threadUi(key).say(text);
     } catch {
@@ -1409,7 +1414,7 @@ onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
   }
   const overBudget = budget.blockedReason();
   if (overBudget) {
-    await reply(`💰 ${overBudget}，修复先暂停。`);
+    await reply(`:sherlock-offline: 💰 ${overBudget}，修复先暂停。`);
     return;
   }
   recordDecision(issueKey, 'fix');
@@ -1418,7 +1423,7 @@ onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
     // 排队期间预算可能已经用完
     const blockedNow = budget.blockedReason();
     if (blockedNow) {
-      await ui.say(`💰 ${blockedNow}，这次修复没有开始。`).catch(() => undefined);
+      await ui.say(`:sherlock-offline: 💰 ${blockedNow}，这次修复没有开始。`).catch(() => undefined);
       return;
     }
     fixThreads.set(issueKey, ui);
@@ -1436,7 +1441,7 @@ onDecision('fix', async ({ issueKey, channel, threadTs, reply }) => {
       await afterFix(issueKey, thread, '你点了修复');
     } catch (err) {
       logger.error({ err, issueKey }, '修复出错');
-      await ui.say(`❌ ${issueKey} 修复出错：${String(err).slice(0, 500)}`).catch(() => undefined);
+      await ui.say(`:sherlock-oops: ❌ ${issueKey} 修复出错：${String(err).slice(0, 500)}`).catch(() => undefined);
     } finally {
       fixThreads.delete(issueKey);
     }
@@ -1564,7 +1569,7 @@ onPlan({
     if (typeof p === 'string') return p;
     if (!watcher || !analyze || !jira) return again('分析功能没启用');
     const blocked = budget.blockedReason();
-    if (blocked) return again(`💰 ${blocked}，没法重新出方案`);
+    if (blocked) return again(`:sherlock-offline: 💰 ${blocked}，没法重新出方案`);
     const queued = watcher.enqueueJob(key, async () => {
       try {
         const issue = await jira!.getIssue(key);
@@ -1601,7 +1606,7 @@ function queueManualFix(issueKey: string, thread: MessageRef, reply: (t: string)
   const queued = watcher.enqueueJob(issueKey, async () => {
     // 排队期间预算可能已经用完
     const blockedNow = budget.blockedReason();
-    if (blockedNow) return reply(`💰 ${blockedNow}，这次修复没有开始。`);
+    if (blockedNow) return reply(`:sherlock-offline: 💰 ${blockedNow}，这次修复没有开始。`);
     fixThreads.set(issueKey, ui);
     const title = issueTitle(issueKey);
     try {
@@ -1625,7 +1630,7 @@ function queueManualFix(issueKey: string, thread: MessageRef, reply: (t: string)
       await fixer!.fix(issueKey, ui, opts.plan ? { plan: opts.plan } : {});
       await afterFix(issueKey, thread, why);
     } catch (err) {
-      await reply(`❌ 修复出错：${String(err).slice(0, 300)}`);
+      await reply(`:sherlock-oops: ❌ 修复出错：${String(err).slice(0, 300)}`);
     } finally {
       fixThreads.delete(issueKey);
     }
@@ -1719,6 +1724,25 @@ onCommand(/^(?:实时提醒|realtime)\s*(开|关|on|off)$/i, '`实时提醒 开|
   return on ? '🔔 已开启实时提醒' : '🔕 已关闭实时提醒，变化会进 12:00 / 18:00 总结';
 });
 
+// ---- 删除消息：撤回最近的 / 回复删除 / 链接删除 ----
+onCommand(/^(?:撤回|recall|delete)$/i, '`撤回` 删除我最近发送的一条消息', async () => {
+  const ref = getRecentMessage(store);
+  if (!ref) return '没有找到最近的消息';
+  await deleteMessage(ref);
+  return '✅ 已删除';
+});
+
+onCommand(/^(?:delete|删除)\s+<?(https?:\/\/[^>|\s]+)/i, '`delete <链接>` 删除指定链接的消息', async (url) => {
+  const ref = parseSlackLink(url);
+  if (!ref) return '❌ 无法解析 Slack 消息链接';
+  try {
+    await deleteMessage(ref);
+    return '✅ 已删除';
+  } catch (err) {
+    return `❌ 删除失败：${String(err).slice(0, 200)}`;
+  }
+});
+
 // ---- 对话助手：私信里不是指令的话都交给它；只读，写 Jira 只能提议、你点确认 ----
 const readSkill = () => readFile(join(config.WORKSPACE_DIR, '.claude', 'skills', 'jira-reply', 'SKILL.md'), 'utf8');
 const assistant = llm
@@ -1737,9 +1761,25 @@ const assistant = llm
 if (assistant) {
   onChat(async ({ text, channel, threadTs, history, issueKeys }) => {
     const thread = { channel, ts: threadTs };
+
+    // 检测"删除这条"：如果在线程中回复某条消息说"删除"，删除被回复的消息
+    if (/^(删除|delete)\s*(这条|this)?$/i.test(text.trim()) && history.length > 0) {
+      const lastMsg = history[history.length - 1];
+      if (lastMsg?.role === 'assistant' && lastMsg.ts) {
+        try {
+          await deleteMessage({ channel, ts: lastMsg.ts });
+          await replyInThread(thread, '✅ 已删除');
+          return;
+        } catch (err) {
+          await replyInThread(thread, `❌ 删除失败：${String(err).slice(0, 200)}`);
+          return;
+        }
+      }
+    }
+
     const overBudget = budget.blockedReason();
     if (overBudget) {
-      await replyInThread(thread, `💰 ${overBudget}，助手先休息一下。指令照常能用（发 \`帮助\`）。`);
+      await replyInThread(thread, `:sherlock-offline: 💰 ${overBudget}，助手先休息一下。指令照常能用（发 \`帮助\`）。`);
       return;
     }
     const placeholder = await postInThread(thread, '🤔 想一下…');
@@ -1845,7 +1885,7 @@ if (assistant) {
   async function draftTicket(m: { channel: string; ts: string; threadTs: string; text: string }): Promise<void> {
     const blocked = budget.blockedReason();
     if (blocked) {
-      await sendText(`💰 ${blocked}，没法起草单`);
+      await sendText(`:sherlock-offline: 💰 ${blocked}，没法起草单`);
       return;
     }
     const [info, link, history] = await Promise.all([
@@ -1875,8 +1915,27 @@ if (assistant) {
     if (answeredMentions.has(mention)) return;
     answeredMentions.add(mention);
     if (answeredMentions.size > 500) answeredMentions.delete(answeredMentions.values().next().value!);
+
+    // 检测删除命令：撤回 / delete / 删除（Sunny 或同事都可以用）
+    const cleanText = stripMentions(m.text);
+    if (/^(撤回|recall|delete|删除)/i.test(cleanText.trim())) {
+      // 在频道里删除：删除 bot 在这个线程里最近发的一条消息
+      const ref = getRecentMessage(store);
+      if (ref) {
+        try {
+          await deleteMessage(ref);
+          await postInChannelThread(m.channel, m.threadTs, '✅ 已删除');
+        } catch (err) {
+          await postInChannelThread(m.channel, m.threadTs, `❌ 删除失败：${String(err).slice(0, 200)}`);
+        }
+      } else {
+        await postInChannelThread(m.channel, m.threadTs, '没有找到最近的消息');
+      }
+      return;
+    }
+
     // 只有 Sunny 能让机器人建单；不占同事的回答次数
-    if (m.user === config.SLACK_OWNER_USER_ID && isTicketRequest(stripMentions(m.text))) return draftTicket(m);
+    if (m.user === config.SLACK_OWNER_USER_ID && isTicketRequest(cleanText)) return draftTicket(m);
     const info = await channelInfo(m.channel);
     // 和别的公司共享的频道（Slack Connect）不回答，也不占当天的次数
     if (info.extShared) {

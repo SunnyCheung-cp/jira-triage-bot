@@ -112,6 +112,15 @@ export interface EditLogEntry {
   edited: boolean;
 }
 
+/** Bot 最近发送的消息（用于撤回） */
+export interface RecentMessage {
+  channel: string;
+  ts: string;
+  sentAt: string;
+  /** 消息内容的前 100 字（用于确认） */
+  preview: string;
+}
+
 export interface TicketDraft {
   issueType: string;
   summary: string;
@@ -178,6 +187,8 @@ export interface State {
   usageDaily?: Record<string, import('./budget/usage.js').UsageDay>;
   /** 频道里有人 @ 你时起草的回复，键是 `频道:消息ts` */
   slackDrafts?: Record<string, SlackDraft>;
+  /** Bot 最近发送的消息（最多保留 20 条，用于撤回） */
+  recentMessages?: RecentMessage[];
   /** 部署：主动问过的分支头、上次部署时的 typecheck 错误数、每次部署的进度 */
   deploy?: { askedHeads?: string; errors?: Record<string, number>; runs?: Record<string, import('./deploy/flow.js').DeployRun> };
   /** 日报：按日期（上海）记草稿和发送状态，最多留 30 天 */

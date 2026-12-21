@@ -4,6 +4,22 @@ import type { JudgePlan } from '../autopilot/policy.js';
 import type { ReplyDraftRecord, SlackDraft } from '../store.js';
 import { DECISION_LABEL, type Decision, type FixOption, type TriageSummary } from '../types.js';
 
+/** Sherlock 表情 emoji 名称 */
+const SHERLOCK = {
+  hello: ':sherlock-hello:',
+  analyze: ':sherlock-analyze1:',
+  thinking: ':sherlock-thinking:',
+  yourCall: ':sherlock-your-call:',
+  fixing: ':sherlock-fixing:',
+  done: ':sherlock-done:',
+  oops: ':sherlock-oops:',
+  headsUp: ':sherlock-heads-up:',
+  deploy: ':sherlock-deploy:',
+  devlog: ':sherlock-devlog:',
+  learning: ':sherlock-learning:',
+  offline: ':sherlock-offline:',
+} as const;
+
 export const ACTION_IDS: Record<Decision, string> = {
   fix: 'triage_fix',
   defer: 'triage_defer',
@@ -43,7 +59,7 @@ export function decisionBlocks(d: DecisionCard): KnownBlock[] {
   }
   const options = [...(p.options ?? []).map((o, index) => ({ label: o.label, index })), { label: '🙋 我自己处理', index: -1 }];
   return [
-    { type: 'section', text: { type: 'mrkdwn', text: clip(`❓ *<${d.url}|${d.issueKey}>* ${escapeText(d.title)}`) } },
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`${SHERLOCK.yourCall} ❓ *<${d.url}|${d.issueKey}>* ${escapeText(d.title)}`) } },
     { type: 'section', text: { type: 'mrkdwn', text: clip(lines.join('\n')) } },
     {
       type: 'actions',
@@ -62,7 +78,7 @@ export function decisionBlocks(d: DecisionCard): KnownBlock[] {
 const escapeText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** 频道里有人 @ 你时的草稿卡片按钮 */
-export const SLACK_DRAFT_ACTIONS = { send: 'slack_draft_send', edit: 'slack_draft_edit', ignore: 'slack_draft_ignore' } as const;
+export const SLACK_DRAFT_ACTIONS = { send: 'slack_draft_send', edit: 'slack_draft_edit', ignore: 'slack_draft_ignore', delete: 'slack_draft_delete' } as const;
 export const SLACK_DRAFT_EDIT_VIEW = 'slack_draft_edit_view';
 
 export function slackDraftBlocks(d: SlackDraft): KnownBlock[] {
@@ -85,6 +101,7 @@ export function slackDraftBlocks(d: SlackDraft): KnownBlock[] {
       { type: 'button', action_id: SLACK_DRAFT_ACTIONS.send, text: { type: 'plain_text', text: '📤 发到线程' }, style: 'primary', value },
       { type: 'button', action_id: SLACK_DRAFT_ACTIONS.edit, text: { type: 'plain_text', text: '✏️ 编辑' }, value },
       { type: 'button', action_id: SLACK_DRAFT_ACTIONS.ignore, text: { type: 'plain_text', text: '🙈 忽略' }, value },
+      { type: 'button', action_id: SLACK_DRAFT_ACTIONS.delete, text: { type: 'plain_text', text: '🗑️ 删除' }, value },
     ],
   });
   return blocks;
@@ -182,14 +199,14 @@ export function ticketConfirmBlocks(t: TicketView): KnownBlock[] {
 }
 
 /** 从你的修改里学到的回复规则：点了才写进 jira-reply skill */
-export const LEARN_ACTIONS = { accept: 'learn_accept', ignore: 'learn_ignore' } as const;
+export const LEARN_ACTIONS = { accept: 'learn_accept', ignore: 'learn_ignore', delete: 'learn_delete' } as const;
 
 export function learnProposalBlocks(id: string, rules: string[]): KnownBlock[] {
   const value = JSON.stringify({ id });
   return [
     {
       type: 'section',
-      text: { type: 'mrkdwn', text: clip(`🧑‍🎓 *从你改过的草稿里学到这些写法*，要写进回复规范（jira-reply skill）吗？\n${rules.map((r) => `• ${escapeText(r)}`).join('\n')}`) },
+      text: { type: 'mrkdwn', text: clip(`${SHERLOCK.learning} 🧑‍🎓 *从你改过的草稿里学到这些写法*，要写进回复规范（jira-reply skill）吗？\n${rules.map((r) => `• ${escapeText(r)}`).join('\n')}`) },
     },
     {
       type: 'actions',
@@ -209,6 +226,7 @@ export function learnProposalBlocks(id: string, rules: string[]): KnownBlock[] {
           },
         },
         { type: 'button', action_id: LEARN_ACTIONS.ignore, text: { type: 'plain_text', text: '🙈 不要' }, value },
+        { type: 'button', action_id: LEARN_ACTIONS.delete, text: { type: 'plain_text', text: '🗑️ 删除' }, value },
       ],
     },
   ];
@@ -253,7 +271,7 @@ export function planCardBlocks(p: PlanCard): KnownBlock[] {
   );
   const issueValue = (index: number) => JSON.stringify({ issueKey: p.issueKey, index } satisfies OptionValue);
   return [
-    { type: 'section', text: { type: 'mrkdwn', text: clip(`🧭 *<${p.url}|${p.issueKey}>* ${escapeText(p.title)}\n修之前先选方案（${escapeText(p.reasons.join(' · '))}）`) } },
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`${SHERLOCK.thinking} 🧭 *<${p.url}|${p.issueKey}>* ${escapeText(p.title)}\n修之前先选方案（${escapeText(p.reasons.join(' · '))}）`) } },
     { type: 'section', text: { type: 'mrkdwn', text: clip(lines.join('\n\n')) } },
     {
       type: 'actions',
@@ -292,13 +310,14 @@ export function planFeedbackView(issueKey: string, ts: string, channel: string, 
   };
 }
 
-/** 日报草稿卡：定时 18:30 / 立即发 / 改了再发 / 我自己发了 / 留着 / 不要 */
+/** 日报草稿卡：定时 18:30 / 立即发 / 改了再发 / 我自己发了 / 留着 / 不要 / 删除 */
 export const DEVLOG_ACTIONS = {
   schedule: 'devlog_schedule',
   now: 'devlog_now',
   edit: 'devlog_edit',
   self: 'devlog_self',
   keep: 'devlog_keep',
+  delete: 'devlog_delete',
   drop: 'devlog_drop',
 } as const;
 export const DEVLOG_EDIT_VIEW = 'devlog_edit_view';
@@ -322,7 +341,7 @@ export function devlogCardBlocks(d: { date: string; text: string; status: Devlog
     ...(primary ? { style: 'primary' as const } : {}),
   });
   const blocks: KnownBlock[] = [
-    { type: 'section', text: { type: 'mrkdwn', text: `📓 *${d.date} 日报草稿* · 发到 #${escapeText(d.channelName)}` } },
+    { type: 'section', text: { type: 'mrkdwn', text: `${SHERLOCK.devlog} 📓 *${d.date} 日报草稿* · 发到 #${escapeText(d.channelName)}` } },
     { type: 'section', text: { type: 'mrkdwn', text: clip(escapeText(d.text)) } },
   ];
   const status = d.status === 'draft' ? '' : `${DEVLOG_STATUS_TEXT[d.status]}${d.url ? ` · <${d.url}|查看>` : ''}`;
@@ -343,6 +362,9 @@ export function devlogCardBlocks(d: { date: string; text: string; status: Devlog
     });
   } else if (d.status === 'scheduled') {
     blocks.push({ type: 'actions', block_id: 'devlog', elements: [btn(DEVLOG_ACTIONS.now, '📤 改成立即发'), btn(DEVLOG_ACTIONS.drop, '🗑 取消定时')] });
+  } else {
+    // 已经处理过的日报：加删除按钮
+    blocks.push({ type: 'actions', block_id: 'devlog', elements: [btn(DEVLOG_ACTIONS.delete, '🗑️ 删除此卡片')] });
   }
   return blocks;
 }
@@ -386,6 +408,10 @@ export interface DeployLine {
   staging: number;
   keys: string[];
   stagingTag?: string;
+  /** 本地分支和远端的关系 */
+  localVsRemote?: 'up-to-date' | 'ahead' | 'behind' | 'diverged';
+  /** 本地落后/领先/分歧的提交数 */
+  localDiff?: { ahead: number; behind: number };
 }
 
 const deployBtn = (id: string, action: string, text: string, primary = false) => ({
@@ -404,13 +430,21 @@ const deployConfirm = (env: 'dev' | 'staging') => ({
 });
 
 export function deployCardBlocks(id: string, lines: DeployLine[]): KnownBlock[] {
-  const rows = lines.map(
-    (l) =>
-      `• *${escapeText(l.repo)}* \`${escapeText(l.branch)}\` — dev 落后 ${l.dev} 个提交 · staging 落后 ${l.staging} 个提交${l.stagingTag ? `（上次 \`${escapeText(l.stagingTag)}\`）` : ''}${l.keys.length ? `\n  带上：${l.keys.map(escapeText).join('、')}` : ''}`,
-  );
+  const rows = lines.map((l) => {
+    let localStatus = '';
+    if (l.localVsRemote === 'behind') {
+      localStatus = ` ⚠️ *本地落后 ${l.localDiff!.behind} 个提交*`;
+    } else if (l.localVsRemote === 'ahead') {
+      localStatus = ` · 本地领先 ${l.localDiff!.ahead} 个提交`;
+    } else if (l.localVsRemote === 'diverged') {
+      localStatus = ` ⚠️ *本地分歧*（领先 ${l.localDiff!.ahead}，落后 ${l.localDiff!.behind}）`;
+    }
+
+    return `• *${escapeText(l.repo)}* \`${escapeText(l.branch)}\` — dev 落后 ${l.dev} 个提交 · staging 落后 ${l.staging} 个提交${l.stagingTag ? `（上次 \`${escapeText(l.stagingTag)}\`）` : ''}${localStatus}${l.keys.length ? `\n  带上：${l.keys.map(escapeText).join('、')}` : ''}`;
+  });
   return [
-    { type: 'section', text: { type: 'mrkdwn', text: clip(`🚀 *要部署吗？*\n${rows.join('\n')}`) } },
-    { type: 'context', elements: [{ type: 'mrkdwn', text: '先预检（typecheck / ESLint / 两个仓库的 env），再打 tag、等 CircleCI、冒烟检查。生产环境不会动，永远手动。' }] },
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`${SHERLOCK.deploy} 🚀 *要部署吗？*\n${rows.join('\n')}`) } },
+    { type: 'context', elements: [{ type: 'mrkdwn', text: '先预检（typecheck / ESLint / 两个仓库的 env），再打 tag、等 CircleCI、冒烟检查。生产环境不会动，永远手动。部署基于远端分支状态，不受本地分支影响。' }] },
     {
       type: 'actions',
       block_id: 'deploy',
@@ -532,7 +566,7 @@ export interface NoticeView {
 /** 轻提醒：谁、在哪个任务、说了什么；按钮行和分析卡片同一个 block_id，点了以后一起换成"已决定" */
 export function noticeBlocks(n: NoticeView, opts: { buttons: boolean }): KnownBlock[] {
   const value = JSON.stringify({ issueKey: n.issueKey } satisfies ActionValue);
-  const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'mrkdwn', text: clip(`🔔 *<${n.url}|${n.issueKey}>* ${n.title}`) } }];
+  const blocks: KnownBlock[] = [{ type: 'section', text: { type: 'mrkdwn', text: clip(`${SHERLOCK.headsUp} 🔔 *<${n.url}|${n.issueKey}>* ${n.title}`) } }];
   if (n.meta) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: n.meta }] });
   if (n.lines.length) blocks.push({ type: 'section', text: { type: 'mrkdwn', text: clip(n.lines.join('\n')) } });
   if (n.footer) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: n.footer }] });
@@ -599,7 +633,7 @@ export function triageBlocks(s: TriageSummary, opts: TriageCardOptions = {}): Kn
   const blocks: KnownBlock[] = [
     {
       type: 'section',
-      text: { type: 'mrkdwn', text: clip(`*${titleLink}* ${s.title}`) },
+      text: { type: 'mrkdwn', text: clip(`${SHERLOCK.analyze} *${titleLink}* ${s.title}`) },
     },
     {
       type: 'context',
@@ -817,7 +851,7 @@ export function changeNoticeBlocks(n: ChangeNotice): KnownBlock[] {
   const lines = n.changes.slice(0, 10).map((c) => `• ${c.by ? `*${c.by}* ` : ''}${c.detail}`);
   if (n.changes.length > 10) lines.push(`…还有 ${n.changes.length - 10} 项`);
   return [
-    { type: 'section', text: { type: 'mrkdwn', text: clip(`🔔 *<${n.url}|${n.issueKey}>* ${n.title}`) } },
+    { type: 'section', text: { type: 'mrkdwn', text: clip(`${SHERLOCK.headsUp} 🔔 *<${n.url}|${n.issueKey}>* ${n.title}`) } },
     ...(meta ? [{ type: 'context' as const, elements: [{ type: 'mrkdwn' as const, text: meta }] }] : []),
     { type: 'section', text: { type: 'mrkdwn', text: clip(lines.join('\n')) } },
     {

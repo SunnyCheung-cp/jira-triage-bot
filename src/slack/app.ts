@@ -94,11 +94,19 @@ export interface MessageRef {
   ts: string;
 }
 
+/** 消息发送后的记录回调（由 index.ts 设置） */
+let messageRecorder: ((ref: MessageRef, text: string) => void) | undefined;
+export function setMessageRecorder(fn: (ref: MessageRef, text: string) => void): void {
+  messageRecorder = fn;
+}
+
 export async function sendText(text: string): Promise<MessageRef> {
   const channel = await ownerDm();
   const res = await slackApp.client.chat.postMessage({ channel, text, unfurl_links: false });
   if (!res.ts) throw new Error('发送私信失败：没有返回 ts');
-  return { channel, ts: res.ts };
+  const ref = { channel, ts: res.ts };
+  messageRecorder?.(ref, text);
+  return ref;
 }
 
 export async function deleteMessage(ref: MessageRef): Promise<void> {
@@ -110,14 +118,17 @@ export async function updateText(ref: MessageRef, text: string): Promise<void> {
 }
 
 export async function replyInThread(ref: MessageRef, text: string): Promise<void> {
-  await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, unfurl_links: false });
+  const res = await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, unfurl_links: false });
+  if (res.ts) messageRecorder?.({ channel: ref.channel, ts: res.ts }, text);
 }
 
 /** 在某条消息的线程里发一句话，返回这条新消息的位置（用来放"分析中…"占位） */
 export async function postInThread(ref: MessageRef, text: string): Promise<MessageRef> {
   const res = await slackApp.client.chat.postMessage({ channel: ref.channel, thread_ts: ref.ts, text, unfurl_links: false });
   if (!res.ts) throw new Error('发送线程消息失败：没有返回 ts');
-  return { channel: ref.channel, ts: res.ts };
+  const newRef = { channel: ref.channel, ts: res.ts };
+  messageRecorder?.(newRef, text);
+  return newRef;
 }
 
 /** 原地更新一条带按钮的消息 */
@@ -130,7 +141,9 @@ export async function sendBlocks(text: string, blocks: KnownBlock[]): Promise<Me
   const channel = await ownerDm();
   const res = await slackApp.client.chat.postMessage({ channel, text, blocks, unfurl_links: false });
   if (!res.ts) throw new Error('发送消息失败：没有返回 ts');
-  return { channel, ts: res.ts };
+  const ref = { channel, ts: res.ts };
+  messageRecorder?.(ref, text);
+  return ref;
 }
 
 /** 私信根部发一张自动驾驶决策卡 */
@@ -453,7 +466,7 @@ export interface ChatMessage {
   /** 回答发在这个线程里（私信根部的新问题：就是这条消息自己） */
   threadTs: string;
   /** 线程里之前的消息（不含这一条），最多 20 条 */
-  history: { role: 'user' | 'assistant'; text: string }[];
+  history: { role: 'user' | 'assistant'; text: string; ts?: string }[];
   /** 线程里提到过的任务号 */
   issueKeys: string[];
 }
@@ -471,7 +484,7 @@ async function threadHistory(channel: string, threadTs: string, currentTs: strin
   return (res.messages ?? [])
     .filter((m) => m.ts !== currentTs && m.text)
     .slice(-20)
-    .map((m) => ({ role: m.bot_id ? ('assistant' as const) : ('user' as const), text: m.text ?? '' }));
+    .map((m) => ({ role: m.bot_id ? ('assistant' as const) : ('user' as const), text: m.text ?? '', ts: m.ts }));
 }
 
 onCommand(/^(?:help|帮助)$/i, '`帮助` 列出所有指令', async () =>
@@ -614,6 +627,9 @@ draftButton(SLACK_DRAFT_ACTIONS.edit, async (id, { trigger_id }) => {
   const text = draftHandlers!.text(id);
   if (text === undefined) return;
   await slackApp.client.views.open({ trigger_id, view: slackDraftEditView(id, text) });
+});
+draftButton(SLACK_DRAFT_ACTIONS.delete, async (id, { channel, ts }) => {
+  await deleteMessage({ channel, ts });
 });
 slackApp.view(SLACK_DRAFT_EDIT_VIEW, async ({ ack, body, view }) => {
   if (body.user.id !== config.SLACK_OWNER_USER_ID) return ack();
@@ -862,6 +878,19 @@ for (const [actionId, accept] of [[LEARN_ACTIONS.accept, true], [LEARN_ACTIONS.i
   });
 }
 
+// 删除学习提案卡片
+slackApp.action<BlockAction<ButtonAction>>(LEARN_ACTIONS.delete, async ({ ack, body, client }) => {
+  await ack();
+  const channel = body.channel?.id;
+  const ts = body.message?.ts;
+  if (!channel || !ts) return;
+  if (body.user.id !== config.SLACK_OWNER_USER_ID) {
+    await client.chat.postEphemeral({ channel, user: body.user.id, text: '只有这个机器人的主人可以做决定。' });
+    return;
+  }
+  await deleteMessage({ channel, ts });
+});
+
 // ---- 待跟进里久等的任务：「📤 追问」 ----
 let nudgeHandler: ((issueKey: string, thread: MessageRef) => Promise<string>) | undefined;
 
@@ -1018,7 +1047,7 @@ export async function cancelScheduled(channel: string, id: string): Promise<void
   await slackApp.client.chat.deleteScheduledMessage({ channel, scheduled_message_id: id });
 }
 
-export type DevlogAction = Exclude<keyof typeof DEVLOG_ACTIONS, 'edit'>;
+export type DevlogAction = Exclude<keyof typeof DEVLOG_ACTIONS, 'edit' | 'delete'>;
 export interface DevlogHandlers {
   /** 按钮：返回一句结果（卡片由 handler 自己更新） */
   act(date: string, action: DevlogAction): Promise<string | undefined>;
@@ -1044,6 +1073,7 @@ for (const [name, actionId] of Object.entries(DEVLOG_ACTIONS) as [keyof typeof D
   slackApp.action<BlockAction<ButtonAction>>(actionId, async ({ ack, body, action, client }) => {
     await ack();
     const channel = body.channel?.id;
+    const ts = body.message?.ts;
     if (!channel) return;
     if (body.user.id !== config.SLACK_OWNER_USER_ID) {
       await client.chat.postEphemeral({ channel, user: body.user.id, text: '只有这个机器人的主人可以做决定。' });
@@ -1051,6 +1081,11 @@ for (const [name, actionId] of Object.entries(DEVLOG_ACTIONS) as [keyof typeof D
     }
     const date = devlogDate(action.value);
     if (!date || !devlogHandlers) return;
+    if (name === 'delete') {
+      // 删除这张卡片
+      if (ts) await deleteMessage({ channel, ts });
+      return;
+    }
     if (name === 'edit') {
       const text = await devlogHandlers.text(date);
       if (text === undefined) return;

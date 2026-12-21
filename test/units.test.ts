@@ -363,7 +363,7 @@ describe('规则建议卡', () => {
     assert.match(text, /No \\"Hi team\\" &lt;openers&gt;/);
     assert.match(text, /Keep it short/);
     const actions = blocks.find((b) => b.type === 'actions') as { elements: { action_id: string; value: string; confirm?: unknown }[] };
-    assert.deepEqual(actions.elements.map((e) => e.action_id), [LEARN_ACTIONS.accept, LEARN_ACTIONS.ignore]);
+    assert.deepEqual(actions.elements.map((e) => e.action_id), [LEARN_ACTIONS.accept, LEARN_ACTIONS.ignore, LEARN_ACTIONS.delete]);
     assert.deepEqual(JSON.parse(actions.elements[0]!.value), { id: 'p1' });
     assert.ok(actions.elements[0]!.confirm);
   });
@@ -403,7 +403,7 @@ describe('日报卡', () => {
       (devlogCardBlocks({ date: '2026-12-10', text: '## Devlog <x>', status, channelName: 'dev-log-sunny' }).find((b) => b.type === 'actions') as { elements: { action_id: string }[] } | undefined)?.elements.map((e) => e.action_id);
     assert.deepEqual(ids('draft'), [DEVLOG_ACTIONS.schedule, DEVLOG_ACTIONS.now, DEVLOG_ACTIONS.edit, DEVLOG_ACTIONS.self, DEVLOG_ACTIONS.keep, DEVLOG_ACTIONS.drop]);
     assert.deepEqual(ids('scheduled'), [DEVLOG_ACTIONS.now, DEVLOG_ACTIONS.drop]);
-    assert.equal(ids('sent'), undefined);
+    assert.deepEqual(ids('sent'), [DEVLOG_ACTIONS.delete]);
     const text = JSON.stringify(devlogCardBlocks({ date: '2026-12-10', text: '## Devlog <x>', status: 'draft', channelName: 'dev-log-sunny' }));
     assert.match(text, /Devlog &lt;x&gt;/);
     assert.match(text, /#dev-log-sunny/);

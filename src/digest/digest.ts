@@ -65,7 +65,7 @@ const shanghaiTime = (iso: string) =>
   new Date(iso).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 export function renderDigest(g: DigestGroups, usage: DigestState | undefined, opts: { jiraFailed: boolean; date: string }): string {
-  const lines = [`📋 *${opts.date} 待处理汇总*`];
+  const lines = [`:sherlock-hello: 📋 *${opts.date} 待处理汇总*`];
   if (opts.jiraFailed) lines.push('⚠️ Jira 查询失败，下面可能包含已关闭的任务');
 
   const sections: [string, DigestItem[]][] = [
