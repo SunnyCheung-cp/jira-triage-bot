@@ -214,6 +214,10 @@ web/                独立 package.json（Vite + React + TS），build → web/d
 
 已验证（Node 23.4）：`npm run typecheck` 通过；`test/dashboard.test.ts` 5 pass / 1 skip（FTS5，预期）。全量 `npm test`（Node 23.4）：444 个，443 pass / 1 skip（FTS5）/ 0 fail。
 
+**更新（2026-12-23）：** brew 没装上 `node@24`，改用官方 tar 包 → `~/.local/node24`（v24.24.0）。步骤 1–3 已完成：
+FTS5 trigram 中英文都命中；Node 24 下 typecheck 通过，`npm test` 444 pass / 0 fail / 0 skip（dashboard 6 pass）；
+`start.sh` / `package.json` 已改为 `$HOME/.local/node24/bin`。下面的 `/opt/homebrew/opt/node@24/bin` 都换成这个路径。剩步骤 4–5。
+
 **未完成（按顺序做）：**
 
 1. **装好 Node 24。** `brew install node@24` 在 2026-12-23 发起，Homebrew 正在从源码编译依赖（cmake），非常慢。先 `ls /opt/homebrew/opt/node@24/bin/node` 看装好没有。

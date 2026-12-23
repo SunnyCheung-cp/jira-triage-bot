@@ -8,7 +8,8 @@ current.
 
 ## Stack
 
-Node 20+ · TypeScript (ESM, `NodeNext`, run with `tsx`, no build step) · `@slack/bolt` Socket Mode ·
+Node 24 (official tarball in `~/.local/node24`, bot-only — `scripts/start.sh` and `npm run dev/start/test` put it
+first on PATH; the global Homebrew node 23.4 stays for the other repos; `node:sqlite` + FTS5 need 24) · TypeScript (ESM, `NodeNext`, run with `tsx`, no build step) · `@slack/bolt` Socket Mode ·
 `zod` config · `pino` logs · own agent loop on the Bedrock Converse API (API-key auth, no AWS SDK, no
 Claude Agent SDK). No scheduler dependency: the digest is an in-process 60 s check. State is a JSON file, not SQLite (single user; revisit if that changes).
 
