@@ -99,3 +99,99 @@ Jira Cloud ──(Automation: Send web request)──▶ ngrok 固定域名 ─�
 - ~~代码放哪~~ → 已定：独立仓库 `github.com/SunnyCheung-cp/jira-triage-bot`，本地在 `career/jira-triage-bot/`
 - 每次 Jira 更新都推送，还是只在新评论、描述或优先级变化时才推送？目前的计划是后者。
 - 分析用 Sonnet 级别的模型（便宜、快），修复用 Opus 级别的模型，这样行吗？
+
+## 8. Dashboard（D1–D3）
+
+> 状态：计划，待确认后再动手（2026-12-23）
+> 已定：只给我自己用（本机 localhost）· 需求以 release 文档为准，可以另外追加 · D1 只读 · 本地 SQLite（`node:sqlite`，Node 24）
+
+### 8.1 要解决什么
+
+Slack 适合"有事打断我"，但看不到全局。dashboard 负责"我主动来看"：当前 release 的 Jira 情况、修改记录、devlog、已确认 / 待确认的需求，并且**按 ticket 串起来**。Slack 推送保持不变，两边互相加跳转链接。
+
+### 8.2 架构
+
+```
+bot 进程（同一个 launchd 进程）
+├── 现有：poll / 分析 / 修复 / Slack …（不改）
+└── src/dashboard/
+    ├── server.ts   node:http，只监听 127.0.0.1:DASHBOARD_PORT，只有 GET（D1）
+    ├── db.ts       node:sqlite → data/dashboard.db，建表 + schema_version
+    ├── ingest/*.ts 纯函数解析 + 写库：jira / releaseDoc / worklog / devlog / prs / state
+    └── api.ts      /api/release /api/issues/:key /api/search …（JSON）
+web/                独立 package.json（Vite + React + TS），build → web/dist，由 server.ts 托管
+```
+
+- 默认关闭：`DASHBOARD=false`。关闭时 bot 的行为和现在完全一样。
+- `index.ts` 只加一处调用：`startDashboard({ store, jira, workspaceDir, … })`。设置都通过参数传入，不 import `config.ts`，可以单测。
+- `state.json` 通过内存里的 `Store` 对象读取，**dashboard 从不写它**。`store.ts` 不改。
+- 前端依赖放在 `web/` 自己的 package.json 里，bot 的 `dependencies` 不增加。
+
+### 8.3 存储：SQLite 是可重建的索引
+
+| 表 | 来源（事实来源不变） | 说明 |
+|---|---|---|
+| `issues` | Jira `search(effectiveScope(...))` | 当前 release 子任务的最新快照 |
+| `issue_events` | 快照对比（状态 / 经办人变化）+ `getChangelog` 补历史 | 用来画 release 进度，Jira 不会直接给 |
+| `requirements` | `docs/releases/<release>.md` 的 Behaviour / Decisions / Open questions | `source = doc \| added`；重建时只删 `doc` 行 |
+| `qa_cases` | 同一份文档的 `## QA cases`，复用 `qa/cases.ts` 的 `parseQaDoc` | |
+| `worklog` | `docs/worklog/*.md`，按 `## 日期 · KEY · 标题` 切分 | repo / branch / sha / tags / logic-lives-in |
+| `devlog` | `devlog/*.md` + `state.devlogs` 的状态 | 记录每天提到的 KEY |
+| `prs` | `gh pr list --state all --search <KEY>`（只读，缓存 1 小时） | 按标题里的 KEY 匹配 |
+| `docs_fts` | 以上所有文本 | FTS5 全文搜索（中英文都要能搜） |
+| `meta` | — | `schema_version`、各来源最后同步时间 |
+
+- 删掉 `data/dashboard.db` 后能完整重建，**只有 `requirements.source = added` 的行例外**：D2 起，每次追加都同时写到 release 文档末尾的 `## Decisions (added)` 一节，所以也能 grep 到，库丢了也能恢复。
+- 同步时机：启动时一次；每次轮询结束后同步 Jira；md 文件按 mtime 每 60 秒检查一次，变了才重新解析。
+- 解析器遇到认不出的格式时，保存原文并在页面上标"未解析"，不能静默丢内容。
+
+### 8.4 页面
+
+1. **Release 看板**（首页）：按 `STATUS_ORDER` 分列；每张卡片显示 AI 分析摘要（`state.issues[KEY].triage`）、决定、fix 状态、QA 通过数、PR 数；顶部是进度曲线和上线日期倒计时。
+2. **Ticket 全景页** `/issue/:key`：Jira 状态和最近活动 · 相关需求和 QA 用例 · worklog 条目（`file:line`）· PR · 提到它的 devlog 日期 · AI 报告（`data/reports/`）· Slack 线程 permalink。
+3. **需求页**：已确认（Decisions + added）/ 待确认（Open questions，按"挂了几天"排序）。
+4. **修改记录**：worklog 时间线，可以按 KEY / repo / 标签筛选。
+5. **Devlog**：日历，点日期看全文。
+6. **用量**：`usageDaily` 的趋势（按 kind / model）。
+7. **全局搜索**：FTS5。
+
+### 8.5 安全
+
+- 只监听 `127.0.0.1`；D1 只有 GET，任何非 GET 请求返回 405。
+- API 不返回 `.env`、token 和 `CHECK_ENV_KEYS`；读文件只经过 `Workspace.resolve()`（沿用 agent 的路径检查和密钥文件黑名单）。
+- `gh` 只用 `pr list` / `pr view`，通过 `execFile` 传参数数组，不经过 shell。
+- D3 加写操作前再定：本地 token + Origin 检查防 CSRF；所有动作调用现有函数（`queueManualFix`、`createDraft` …），并更新 CLAUDE.md 里"什么情况下会写 Jira"那张清单。
+
+### 8.6 Node 24（只给 bot 用）
+
+- `brew install node@24`。它是 keg-only，**不影响全局的 `/opt/homebrew/bin/node`（v23.4）**，其他仓库照旧。
+- 在 `scripts/start.sh` 的 PATH 最前面加上 `/opt/homebrew/opt/node@24/bin`，`package.json` 的 `engines` 改为 `>=24`。
+- 切换前用 Node 24 跑 `npm run typecheck` 和 `npm test`，并手动跑一次 `npm start` 冒烟（undici 仍然是 ^7，CLAUDE.md 的规定不变）。
+- 验证 `node:sqlite` 和 FTS5 可用：建一张 fts5 表，查询中文。
+
+### 8.7 现有行为风险
+
+| 风险 | 怎么防 |
+|---|---|
+| `index.ts`（109KB，现在有未提交的改动）被改乱 | 只加一行 `startDashboard` 调用，并且放在 `DASHBOARD` 开关后面；先让你提交或处理好现在的改动 |
+| 同步 Jira 让轮询变慢，或撞上频率限制 | 同步在轮询之后、在串行队列之外异步执行；复用同一次 `search` 的结果，不额外请求 |
+| Node 升级弄坏 bot | 8.6 的步骤；有问题就把 `start.sh` 的 PATH 改回去 |
+| 端口冲突 | 端口用 `DASHBOARD_PORT` 配置，被占用时打日志并跳过，bot 照常运行 |
+| 解析 release 文档出错 | 纯函数 + 用真实文档的片段当测试数据 |
+
+### 8.8 里程碑
+
+| # | 内容 | 验收标准 |
+|---|---|---|
+| D0 | Node 24 + `node:sqlite` / FTS5 验证 + `DASHBOARD` 开关 | 在 Node 24 下 typecheck 和测试全过，launchd 重启后 bot 正常；`DASHBOARD=false` 时行为不变 |
+| D1 | 只读：同步 + 看板 + ticket 全景页 + 搜索 | B2C-4971 的子任务数、状态和 Jira 一致；每个 ticket 能看到它的 QA 用例、worklog 条目、PR 和 devlog 日期；搜 "countdown" 和 "倒计时" 都有结果；删库后重启能恢复 |
+| D2 | 需求页 + 追加决策（只写本地库和 release 文档，不写 Jira）+ 修改记录 / devlog / 用量页 | 追加的决策同时出现在页面和 `## Decisions (added)`；删库后能从文档恢复 |
+| D3 | 操作：分析 / 修复 / 回复草稿，全部走现有函数 | 和 Slack 按钮是同一条路径；CSRF 测试通过；CLAUDE.md 已更新 |
+
+测试：解析器、快照对比和 API 都用 `node:test` 写，Jira 用 `FakeJira`；`npm run typecheck` 和 `npm test` 必须通过。
+
+### 8.9 待确认
+
+- 端口用 `4317` 可以吗？
+- 前端用 Vite + React + TS（单独放在 `web/`）。如果你想学 prototype-hub 用原生 JS、不加构建步骤，现在说。
+- 现在 `main` 上有未提交的改动（`deploy/*`、`index.ts`、`qa/doc.ts` 等），要先提交吗？D0 会改到 `index.ts`。
