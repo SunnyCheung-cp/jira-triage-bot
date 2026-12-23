@@ -18,6 +18,7 @@ import type { IssueChangedEvent } from './jira/watcher.js';
 import { JiraWatcher } from './jira/watcher.js';
 import { effectiveScope } from './jira/scope.js';
 import { ISSUE_KEY_RE, startWebhookServer } from './jira/webhook.js';
+import { startDashboard, type Dashboard } from './dashboard/server.js';
 import { BedrockClient } from './llm/bedrock.js';
 import { logger } from './logger.js';
 import { createReplyDrafter } from './reply/draft.js';
@@ -127,6 +128,7 @@ const proxiedFetch = ((input: string | URL, init?: RequestInit) =>
 
 let watcher: JiraWatcher | undefined;
 let webhookServer: Server | undefined;
+let dashboard: Dashboard | undefined;
 
 const bedrock = bedrockEnabled
   ? new BedrockClient({
@@ -2181,6 +2183,7 @@ async function main(): Promise<void> {
     `🟢 Sunny-Sherlock 已上线，开始查案 🔍\n${jiraStatus} · ${llmStatus} · ${fixStatus} · 自动驾驶：${judge ? (autopilotOn() ? '开' : '已暂停') : '未启用'}（12:00 / 18:00 总结）· 每日汇总：工作日 10:00 · 每日预算：${config.DAILY_BUDGET_USD > 0 ? `$${config.DAILY_BUDGET_USD}` : '不限'}${interruptedNote}`,
   );
   startDigest();
+  if (config.DASHBOARD) dashboard = await startDashboard({ port: config.DASHBOARD_PORT, dbFile: join(dataDir, 'dashboard.db') });
 }
 
 const shutdown = async (signal: string) => {
@@ -2188,6 +2191,7 @@ const shutdown = async (signal: string) => {
   watcher?.stop();
   if (digestTimer) clearInterval(digestTimer);
   webhookServer?.close();
+  await dashboard?.close().catch(() => undefined);
   await slackApp.stop().catch(() => undefined);
   process.exit(0);
 };

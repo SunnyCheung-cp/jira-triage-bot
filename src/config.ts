@@ -74,6 +74,9 @@ const schema = z.object({
   CIRCLECI_TOKEN: z.string().optional(),
   /** staging 部署成功后跑 career-e2e-testing（onboarding 埋点检查，只访问 STG） */
   E2E_AFTER_STAGING: boolean(true),
+  /** 本机 dashboard（只监听 127.0.0.1，D1 只读），默认关；需要 Node 24（node:sqlite + FTS5） */
+  DASHBOARD: boolean(false),
+  DASHBOARD_PORT: z.coerce.number().int().min(1).max(65535).default(4317),
   /** 单次修复的上限：轮数、累计输入 token */
   FIX_MAX_TURNS: z.coerce.number().int().min(3).max(100).default(40),
   FIX_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(3_000_000),

@@ -12,6 +12,10 @@ Jira 分诊 Slack 机器人：Jira 任务更新 → AI 分析原因 / 修复方�
 - [ ] M4 修复流程 → PR + Jira 评论；满足门槛时自动修（代码完成，待实测）
 - [ ] M5 工作日 10:00 汇总 + launchd 常驻（代码完成，待实测）
 - [ ] M6 加固：每日预算 + 崩溃提醒 + 日志轮转（代码完成，待实测）
+- [ ] D0 Dashboard 基础：Node 24 + 本地 SQLite + `DASHBOARD` 开关（见 PLAN.md 第 8 节）
+- [ ] D1 Dashboard 只读：release 看板 + ticket 全景页 + 搜索
+- [ ] D2 需求页 + 追加决策 + 修改记录 / devlog / 用量
+- [ ] D3 Dashboard 操作（复用 Slack 按钮的同一套函数）
 
 ## M1 上手
 
