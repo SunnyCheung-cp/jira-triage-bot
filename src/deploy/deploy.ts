@@ -107,6 +107,10 @@ export interface RepoStatus {
   repo: DeployRepo;
   head: string;
   env: Record<DeployEnv, EnvStatus>;
+  /** 本地分支和远端的关系（本地不存在或未设置上游时为 undefined） */
+  localVsRemote?: 'up-to-date' | 'ahead' | 'behind' | 'diverged';
+  /** 本地落后/领先/分歧的提交数 */
+  localDiff?: { ahead: number; behind: number };
 }
 
 /** 分支头和各环境最新 tag 的差距 */
@@ -128,5 +132,46 @@ export async function deployStatus(gh: Exec, r: DeployRepo, cwd: string): Promis
       changed: ahead && (cmp.files ? buildChanged(cmp.files.map((f) => f.filename)) || cmp.files.length >= 300 : true),
     };
   }
-  return { repo: r, head, env };
+
+  // 检查本地分支和远端的关系
+  let localVsRemote: RepoStatus['localVsRemote'];
+  let localDiff: RepoStatus['localDiff'];
+  try {
+    const repoPath = `${cwd}/${r.repo}`;
+    // 先 fetch 一下，确保远端信息是最新的
+    await gh('git', ['-C', repoPath, 'fetch', 'origin', r.branch], { cwd: repoPath, timeoutMs: 60_000 });
+
+    // 检查本地分支是否存在
+    const branchCheck = await gh('git', ['-C', repoPath, 'rev-parse', '--verify', r.branch], { cwd: repoPath, timeoutMs: 10_000 });
+    if (branchCheck.code !== 0) {
+      // 本地分支不存在，跳过检查
+      localVsRemote = undefined;
+    } else {
+      // 比较本地分支和远端分支
+      const revList = await gh('git', ['-C', repoPath, 'rev-list', '--left-right', '--count', `${r.branch}...origin/${r.branch}`], { cwd: repoPath, timeoutMs: 10_000 });
+      if (revList.code === 0) {
+        const [ahead = '0', behind = '0'] = revList.stdout.trim().split(/\s+/);
+        const aheadNum = parseInt(ahead, 10);
+        const behindNum = parseInt(behind, 10);
+
+        if (aheadNum === 0 && behindNum === 0) {
+          localVsRemote = 'up-to-date';
+        } else if (aheadNum > 0 && behindNum === 0) {
+          localVsRemote = 'ahead';
+          localDiff = { ahead: aheadNum, behind: 0 };
+        } else if (aheadNum === 0 && behindNum > 0) {
+          localVsRemote = 'behind';
+          localDiff = { ahead: 0, behind: behindNum };
+        } else {
+          localVsRemote = 'diverged';
+          localDiff = { ahead: aheadNum, behind: behindNum };
+        }
+      }
+    }
+  } catch {
+    // 检查失败时静默跳过
+    localVsRemote = undefined;
+  }
+
+  return { repo: r, head, env, localVsRemote, localDiff };
 }

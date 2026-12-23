@@ -214,6 +214,8 @@ export function createDeployFlow(d: FlowDeps): {
         staging: s.env.staging.pending.length,
         keys: commitKeys(s.env.staging.pending.map((c) => c.message)),
         ...(s.env.staging.tag ? { stagingTag: s.env.staging.tag } : {}),
+        ...(s.localVsRemote ? { localVsRemote: s.localVsRemote } : {}),
+        ...(s.localDiff ? { localDiff: s.localDiff } : {}),
       }));
       const snapshot = (e: DeployEnv): SnapshotTarget[] =>
         all.filter((s) => s.env[e].pending.length).map((s) => ({ repo: s.repo, sha: s.head, changed: s.env[e].changed, ...(s.env[e].tag ? { prevTag: s.env[e].tag } : {}) }));
