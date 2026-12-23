@@ -5,15 +5,15 @@
   "description": "Jira 分诊 Slack 机器人：Jira 更新 → AI 分析 → Slack 私信决策 → 本地修复",
   "type": "module",
   "engines": {
-    "node": ">=20.18.1"
+    "node": ">=24"
   },
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "start": "tsx src/index.ts",
+    "dev": "PATH=$HOME/.local/node24/bin:$PATH tsx watch src/index.ts",
+    "start": "PATH=$HOME/.local/node24/bin:$PATH tsx src/index.ts",
     "demo": "tsx src/scripts/sendDemo.ts",
     "showcase": "tsx src/scripts/sendShowcase.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts"
+    "test": "PATH=$HOME/.local/node24/bin:$PATH tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@slack/bolt": "^5.2.0",
