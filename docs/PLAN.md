@@ -190,8 +190,47 @@ web/                独立 package.json（Vite + React + TS），build → web/d
 
 测试：解析器、快照对比和 API 都用 `node:test` 写，Jira 用 `FakeJira`；`npm run typecheck` 和 `npm test` 必须通过。
 
-### 8.9 待确认
+### 8.9 已定（2026-12-23）
 
-- 端口用 `4317` 可以吗？
-- 前端用 Vite + React + TS（单独放在 `web/`）。如果你想学 prototype-hub 用原生 JS、不加构建步骤，现在说。
-- 现在 `main` 上有未提交的改动（`deploy/*`、`index.ts`、`qa/doc.ts` 等），要先提交吗？D0 会改到 `index.ts`。
+- 端口 `4317`（`DASHBOARD_PORT`，默认值）。
+- 前端：Vite + React + TS，放在 `web/`。
+- 原来未提交的改动已经分 3 次提交（`45bb34e`、`381eddd`、`d6511f1`），D0 可以开始。
+
+### 8.10 进度与交接（2026-12-23，换到 Claude Desktop 前）
+
+**D0 状态：代码完成并已提交（2026-12-23，在 Node 23.4 上验证），Node 24 还没装好。**
+
+已完成（`jira-triage-bot` 的 `main` 上，已提交）：
+
+| 文件 | 内容 |
+|---|---|
+| `src/dashboard/db.ts` | `openDb(file)`：建目录、WAL、`meta` 表写 `schema_version`（`SCHEMA_VERSION = 1`）；`hasFts5(db)` 检测 FTS5 |
+| `src/dashboard/server.ts` | `startDashboard({ port, dbFile })`：只监听 `127.0.0.1`；只有 `GET /api/health`（`{ ok, schemaVersion, fts5, node }`）；非 GET/HEAD → 405；Host 不是 `127.0.0.1:<port>` / `localhost:<port>` → 421（防 DNS rebinding）；端口被占用 → 打日志、返回 `undefined`，bot 照常运行 |
+| `test/dashboard.test.ts` | 6 个测试；FTS5 + trigram 中文搜索那条在没有 FTS5 时自动 skip |
+| `src/config.ts` | `DASHBOARD: boolean(false)`、`DASHBOARD_PORT`（默认 4317） |
+| `src/index.ts` | +3 行：import；`main()` 末尾 `if (config.DASHBOARD) dashboard = await startDashboard(...)`；`shutdown` 里 `dashboard?.close()` |
+| `.env.example` | `DASHBOARD` / `DASHBOARD_PORT` 说明 |
+| `README.md` | 进度清单加 D0–D3 |
+
+已验证（Node 23.4）：`npm run typecheck` 通过；`test/dashboard.test.ts` 5 pass / 1 skip（FTS5，预期）。全量 `npm test`（Node 23.4）：444 个，443 pass / 1 skip（FTS5）/ 0 fail。
+
+**未完成（按顺序做）：**
+
+1. **装好 Node 24。** `brew install node@24` 在 2026-12-23 发起，Homebrew 正在从源码编译依赖（cmake），非常慢。先 `ls /opt/homebrew/opt/node@24/bin/node` 看装好没有。
+   - 还没好或失败：改用 nodejs.org 官方的 macOS arm64 tar 包，解压到 `~/.local/node24`（不进全局 PATH），下面的路径相应替换。
+   - 不要 `brew upgrade node`：全局的 `/opt/homebrew/bin/node`（v23.4）是其他仓库共用的。
+2. **在 Node 24 下验证：**
+   `PATH=/opt/homebrew/opt/node@24/bin:$PATH npm run typecheck && PATH=/opt/homebrew/opt/node@24/bin:$PATH npm test`
+   全量通过；`dashboard.test.ts` 的 FTS5 测试必须是 **pass 而不是 skip**（trigram 搜得到"倒计时"和"countdown"）。
+   如果 trigram 分词不可用，在 D1 前重新决定中文搜索方案。
+3. **让 bot 跑在 Node 24 上：**
+   - `scripts/start.sh` 的 `export PATH=` 最前面加 `/opt/homebrew/opt/node@24/bin:`
+   - `package.json`：`engines.node` 改为 `>=24`；`dev` / `start` / `test` 命令前加同样的 PATH（`typecheck` 不需要）
+4. **重启并冒烟：**
+   - `launchctl kickstart -k gui/$(id -u)/com.sunny.jira-triage-bot`，看 `data/logs/bot.log` 和 Slack 私信里的"已上线"
+   - `.env` 加 `DASHBOARD=true` 再重启，`curl -s http://127.0.0.1:4317/api/health` → `fts5: true`、`node: v24.x`
+   - `curl -s -H 'Host: evil.example:4317' http://127.0.0.1:4317/api/health` → 421
+   - `DASHBOARD=false` 时日志里没有 dashboard、4317 端口没被占用（`lsof -i :4317`）
+5. **记录并提交：** 把 `docs/worklog/other-2026-12.md` 里 D0 那条的 "Verified" 补全；步骤 3 的 `start.sh` / `package.json` 改动单独提交，如 `chore: run the bot on node 24`（不加 Co-Authored-By）。README 勾上 D0。
+
+**然后是 D1**（见 8.3 / 8.4 / 8.8）：建 8.3 的表 → `ingest/*` 纯函数解析（release 文档复用 `qa/cases.ts` `parseQaDoc` 和 `qa/doc.ts` `findQaDoc`；Jira 复用 `effectiveScope` + `JiraClient.search`，挂在 watcher 的 `onPolled` 之后、队列之外）→ `api.ts` → `web/`（Vite + React + TS，独立 package.json，build 到 `web/dist`，由 server.ts 托管）。D1 开工前先给出文件清单和表结构，确认后再写。
