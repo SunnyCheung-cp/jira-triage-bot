@@ -47,7 +47,7 @@ import { deployEnv } from './deploy/run.js';
 import { circleciLog, explainDeployFailure } from './deploy/circleci.js';
 import { runE2e, summarizeE2e } from './deploy/e2e.js';
 import { casesForComment, expandRuns, parseQaDoc, qaProgress, writeResults, type QaCase } from './qa/cases.js';
-import { findReleaseDoc } from './qa/doc.js';
+import { findQaDoc } from './qa/doc.js';
 import { caseResults, qaSummary, runQa } from './qa/runner.js';
 import { renderUsage, usageCsv } from './budget/usage.js';
 import { appendLearnedRules, editsSince, MIN_EDITS_TO_LEARN, proposeRules, recordSend } from './learn/learn.js';
@@ -773,11 +773,11 @@ const E2E_DIR = join(config.WORKSPACE_DIR, 'career-e2e-testing');
 let qaRunning = false;
 const mmdd = () => shanghaiDate(new Date()).slice(5);
 
-/** 这个 release 的文档和用例（没有文档返回 undefined） */
+/** 这个 release 的用例文件和用例（release 文档，或它链接的 docs/qa-cases/*.md；没有文档返回 undefined） */
 async function releaseQa(): Promise<{ path: string; cases: QaCase[]; errors: string[] } | undefined> {
   const release = store.get().release;
   if (!release) return undefined;
-  const doc = await findReleaseDoc(config.WORKSPACE_DIR, release.key);
+  const doc = await findQaDoc(config.WORKSPACE_DIR, release.key);
   if (!doc) return undefined;
   const parsed = parseQaDoc(doc.md);
   return { path: doc.path, cases: parsed.cases, errors: parsed.errors };

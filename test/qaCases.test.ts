@@ -111,6 +111,46 @@ describe('findReleaseDoc', () => {
   });
 });
 
+describe('findQaDoc', () => {
+  const TABLE = DOC.slice(DOC.indexOf('## QA cases'));
+  const setup = async (releaseMd: string, qaMd?: string) => {
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const ws = mkdtempSync(join(tmpdir(), 'qadoc-'));
+    mkdirSync(join(ws, 'docs', 'releases'), { recursive: true });
+    mkdirSync(join(ws, 'docs', 'qa-cases'), { recursive: true });
+    writeFileSync(join(ws, 'docs', 'releases', 'nys.md'), releaseMd);
+    if (qaMd !== undefined) writeFileSync(join(ws, 'docs', 'qa-cases', 'nys.md'), qaMd);
+    return { ws, join };
+  };
+  const SUMMARY_ONLY = `# NYS\n\nRelease: B2C-4971\n\n## QA cases\n\n**Full list**: [qa-cases/nys.md](../qa-cases/nys.md)\n\n| Type | Count |\n|---|---|\n| auto | 3 |\n\n## Next\n`;
+
+  it('release 文档自己有用例表：还是用 release 文档（原来的行为）', async () => {
+    const { findQaDoc } = await import('../src/qa/doc.js');
+    const { ws, join } = await setup(DOC, TABLE);
+    const d = await findQaDoc(ws, 'B2C-4971');
+    assert.equal(d?.path, join(ws, 'docs', 'releases', 'nys.md'));
+  });
+
+  it('release 文档只有汇总表 + 链接到 docs/qa-cases：改用链接的文件', async () => {
+    const { findQaDoc } = await import('../src/qa/doc.js');
+    const { ws, join } = await setup(SUMMARY_ONLY, `# QA Cases: NYS\n\n${TABLE.replace('## QA cases', '## QA Cases')}`);
+    const d = await findQaDoc(ws, 'B2C-4971');
+    assert.equal(d?.path, join(ws, 'docs', 'qa-cases', 'nys.md'));
+    assert.ok(parseQaDoc(d!.md).cases.some((c) => c.id === 'QA-3'));
+  });
+
+  it('链接的文件不存在、或指向 docs/qa-cases 外面：退回 release 文档', async () => {
+    const { findQaDoc } = await import('../src/qa/doc.js');
+    const a = await setup(SUMMARY_ONLY);
+    assert.equal((await findQaDoc(a.ws, 'B2C-4971'))?.path, a.join(a.ws, 'docs', 'releases', 'nys.md'));
+    const b = await setup(SUMMARY_ONLY.replace('../qa-cases/nys.md', '../qa-cases/../../secret.md'), TABLE);
+    assert.equal((await findQaDoc(b.ws, 'B2C-4971'))?.path, b.join(b.ws, 'docs', 'releases', 'nys.md'));
+    assert.equal(await findQaDoc(a.ws, 'B2C-999'), undefined);
+  });
+});
+
 describe('评审后补的边界情况', () => {
   it('路径带 # 时 promo_stage 加在 # 前面', () => {
     const d = parseQaDoc(DOC.replace('auto:page /pricing "New Year Sale" "Ends in"', 'auto:page /pricing#plans "New Year Sale"'));
